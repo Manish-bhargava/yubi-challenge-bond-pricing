@@ -1,0 +1,48 @@
+[project]
+name = "bondforge"
+version = "0.1.0"
+description = "Deterministic, high-throughput, high-precision bond pricing engine (Yubi Campus Challenge, Problem 1)"
+readme = "README.md"
+# Python 3.12 is the agreed runtime. The upper bound stops the lockfile and the
+# Docker image from silently drifting to a different minor version.
+requires-python = ">=3.12,<3.13"
+# Phase 1 needs no third-party runtime packages: the precision policy uses only
+# the standard-library `decimal` module. Runtime dependencies are added, with
+# exact pins, only in the phase that needs them.
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "hypothesis==6.170.27",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[tool.uv]
+# This is an application, not a published library. Sources run from `src/`
+# through an explicit import path (pytest `pythonpath`, mypy `mypy_path`, and
+# Docker `PYTHONPATH`). That avoids a build backend whose own transitive build
+# dependencies would not be covered by uv.lock.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --strict-markers --strict-config"
+xfail_strict = true
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+files = ["src/engine", "src/cli", "tests"]
+explicit_package_bases = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "C4", "PT", "RET"]

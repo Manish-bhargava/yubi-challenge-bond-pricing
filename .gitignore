@@ -2,3 +2,17 @@
 CLAUDE.md
 claude.md
 docs/
+
+# Python / tooling artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Local secrets
+.env
