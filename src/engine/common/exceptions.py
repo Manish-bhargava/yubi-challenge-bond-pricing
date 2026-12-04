@@ -7,6 +7,8 @@ programming bugs. Later phases add domain-specific subclasses here as they need 
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 
 class BondForgeError(Exception):
     """Base class for every deliberate engine error."""
@@ -26,3 +28,34 @@ class NumericPolicyError(BondForgeError, ValueError):
         super().__init__(f"{field}: {message}")
         self.field = field
         self.reason = message
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationIssue:
+    """One field-level problem found while validating an input."""
+
+    field: str
+    message: str
+
+
+class TermSheetValidationError(BondForgeError, ValueError):
+    """A term sheet is malformed or internally inconsistent.
+
+    Every problem found is reported at once (``issues``), so a caller can show
+    complete validation feedback instead of fixing one field at a time.
+    """
+
+    def __init__(self, issues: list[ValidationIssue] | tuple[ValidationIssue, ...]) -> None:
+        if not issues:
+            raise ValueError("TermSheetValidationError requires at least one issue")
+        self.issues: tuple[ValidationIssue, ...] = tuple(issues)
+        detail = "; ".join(f"{issue.field}: {issue.message}" for issue in self.issues)
+        super().__init__(f"invalid term sheet: {detail}")
+
+    @property
+    def fields(self) -> frozenset[str]:
+        return frozenset(issue.field for issue in self.issues)
+
+
+class UnsupportedInstrumentError(TermSheetValidationError):
+    """The instrument type or feature is recognised but deliberately not supported."""
