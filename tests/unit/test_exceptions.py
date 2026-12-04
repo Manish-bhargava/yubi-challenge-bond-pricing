@@ -17,6 +17,9 @@ import pytest
 from engine.bonds import parse_bond
 from engine.common.exceptions import (
     BondForgeError,
+    DomainValidationError,
+    MarketDataValidationError,
+    MissingMarketDataError,
     NumericPolicyError,
     TermSheetValidationError,
     UnsupportedInstrumentError,
@@ -137,3 +140,25 @@ def test_errors_keep_their_catchable_base_classes() -> None:
 def test_term_sheet_error_requires_at_least_one_issue() -> None:
     with pytest.raises(ValueError, match="at least one issue"):
         TermSheetValidationError([])
+
+
+@round_trip
+def test_market_data_errors_round_trip(trip: Callable[[BaseException], BaseException]) -> None:
+    validation = MarketDataValidationError([ValidationIssue("quotes[0].value", "bad")])
+    restored = trip(validation)
+    assert type(restored) is MarketDataValidationError
+    assert restored.issues == validation.issues
+    assert str(restored) == str(validation) == "invalid market data: quotes[0].value: bad"
+
+    missing = MissingMarketDataError("curve", "INR-ZERO")
+    restored_missing = trip(missing)
+    assert type(restored_missing) is MissingMarketDataError
+    assert (restored_missing.kind, restored_missing.key) == ("curve", "INR-ZERO")
+    assert str(restored_missing) == "missing curve: INR-ZERO"
+    assert isinstance(restored_missing, LookupError)
+
+
+def test_term_sheet_and_market_data_errors_share_a_base_but_stay_distinct() -> None:
+    assert issubclass(TermSheetValidationError, DomainValidationError)
+    assert issubclass(MarketDataValidationError, DomainValidationError)
+    assert not issubclass(MarketDataValidationError, TermSheetValidationError)

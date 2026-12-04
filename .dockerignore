@@ -1,5 +1,5 @@
 # Allow-list: only what the runtime image needs enters the build context.
-# Keeps private notes (claude.md, docs/), local venvs and caches out of the image.
+# Keeps private working notes, local venvs and caches out of the image.
 *
 !pyproject.toml
 !uv.lock

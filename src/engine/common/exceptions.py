@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, ClassVar
 
 
 class BondForgeError(Exception):
@@ -55,19 +55,22 @@ class ValidationIssue:
     message: str
 
 
-class TermSheetValidationError(BondForgeError, ValueError):
-    """A term sheet is malformed or internally inconsistent.
+class DomainValidationError(BondForgeError, ValueError):
+    """Base for validation errors that report a list of field-level issues.
 
     Every problem found is reported at once (``issues``), so a caller can show
     complete validation feedback instead of fixing one field at a time.
+    Subclasses only change the message prefix (``_prefix``).
     """
+
+    _prefix: ClassVar[str] = "invalid input"
 
     def __init__(self, issues: list[ValidationIssue] | tuple[ValidationIssue, ...]) -> None:
         if not issues:
-            raise ValueError("TermSheetValidationError requires at least one issue")
+            raise ValueError(f"{type(self).__name__} requires at least one issue")
         self.issues: tuple[ValidationIssue, ...] = tuple(issues)
         detail = "; ".join(f"{issue.field}: {issue.message}" for issue in self.issues)
-        super().__init__(f"invalid term sheet: {detail}")
+        super().__init__(f"{self._prefix}: {detail}")
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (type(self), (self.issues,), self.__dict__.copy())
@@ -77,5 +80,34 @@ class TermSheetValidationError(BondForgeError, ValueError):
         return frozenset(issue.field for issue in self.issues)
 
 
+class TermSheetValidationError(DomainValidationError):
+    """A term sheet is malformed or internally inconsistent."""
+
+    _prefix: ClassVar[str] = "invalid term sheet"
+
+
 class UnsupportedInstrumentError(TermSheetValidationError):
     """The instrument type or feature is recognised but deliberately not supported."""
+
+
+class MarketDataValidationError(DomainValidationError):
+    """Market data (a quote, rate, curve or snapshot) is malformed or inconsistent."""
+
+    _prefix: ClassVar[str] = "invalid market data"
+
+
+class MissingMarketDataError(BondForgeError, LookupError):
+    """Required market data is absent from a snapshot.
+
+    The engine never substitutes a default or a neighbouring value for missing
+    data. ``kind`` is the data category (for example ``"quote"``) and ``key``
+    identifies what was requested.
+    """
+
+    def __init__(self, kind: str, key: str) -> None:
+        super().__init__(f"missing {kind}: {key}")
+        self.kind = kind
+        self.key = key
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (self.kind, self.key), self.__dict__.copy())

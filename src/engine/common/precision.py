@@ -20,7 +20,7 @@ Policy (each choice and its reason)
   It is *not* a price-quotation rule: see the next point.
 * **No implicit output rounding.** :func:`round_for_output` requires the caller to
   pass both decimal places and rounding mode explicitly. The challenge does not
-  specify a quotation precision (REQUIREMENTS.md OPEN-F1), so this module does not
+  specify a quotation precision, so this module does not
   invent one. Rounding happens only at the presentation boundary, never mid-calculation.
 * **Trapped signals:** InvalidOperation, DivisionByZero, Overflow, Underflow and
   FloatOperation raise immediately instead of silently producing NaN, Infinity,
@@ -193,7 +193,7 @@ def round_for_output(
     """Round a final value for presentation only.
 
     Both ``places`` and ``rounding`` are mandatory. Quotation precision is a
-    market convention that the challenge does not define (OPEN-F1), so this
+    market convention that the challenge does not define, so this
     function deliberately provides no default.
     """
     ensure_finite(value, field=field)

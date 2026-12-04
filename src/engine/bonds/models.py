@@ -17,8 +17,8 @@ Design
 * Validation collects every problem it finds and raises a single
   :class:`TermSheetValidationError` listing all of them.
 
-Units (documented ASSUMPTIONS, REQUIREMENTS.md OPEN-F10)
---------------------------------------------------------
+Units (documented ASSUMPTIONS: the challenge does not define them)
+------------------------------------------------------------------
 * ``principal``: face amount in ``currency`` units.
 * ``coupon_rate``: annual rate as a *decimal fraction* (0.075 means 7.5%).
   Values above 1 are rejected, which catches percent/fraction mix-ups.
@@ -54,7 +54,7 @@ Project assumptions (not universal financial rules)
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Final, Never, NoReturn
 
@@ -69,38 +69,21 @@ from engine.bonds.conventions import (
     InstrumentType,
 )
 from engine.common.exceptions import (
-    NumericPolicyError,
     TermSheetValidationError,
     UnsupportedInstrumentError,
     ValidationIssue,
 )
-from engine.common.precision import to_decimal
+from engine.common.validation import (
+    IssueCollector,
+    check_identifier,
+    check_instance,
+    check_plain_date,
+    check_policy_decimal,
+    check_positive_decimal,
+)
 
 # Sanity bound for coupon_rate as a decimal fraction (see module docstring).
 MAX_COUPON_RATE: Final[Decimal] = Decimal(1)
-
-
-class IssueCollector:
-    """Accumulates validation issues, then raises them all together."""
-
-    __slots__ = ("_issues",)
-
-    def __init__(self) -> None:
-        self._issues: list[ValidationIssue] = []
-
-    def add(self, field: str, message: str) -> None:
-        self._issues.append(ValidationIssue(field, message))
-
-    def extend(self, issues: tuple[ValidationIssue, ...] | list[ValidationIssue]) -> None:
-        self._issues.extend(issues)
-
-    @property
-    def fields(self) -> frozenset[str]:
-        return frozenset(issue.field for issue in self._issues)
-
-    def raise_if_any(self) -> None:
-        if self._issues:
-            raise TermSheetValidationError(self._issues)
 
 
 # --------------------------------------------------------------------------- rule functions
@@ -108,37 +91,25 @@ class IssueCollector:
 # and the parser reuses validate_bond_id.
 
 
-def validate_bond_id(value: object, issues: IssueCollector) -> None:
-    if not isinstance(value, str) or BOND_ID_PATTERN.fullmatch(value) is None:
-        issues.add(
-            "bond_id",
-            "must be 1-64 characters: letters, digits, '.', '_', ':' or '-', "
-            "starting with a letter or digit",
-        )
+def validate_bond_id(value: object, issues: IssueCollector, field: str = "bond_id") -> None:
+    check_identifier(
+        value,
+        BOND_ID_PATTERN,
+        "1-64 characters: letters, digits, '.', '_', ':' or '-', starting with a letter or digit",
+        field,
+        issues,
+    )
 
 
-def _check_policy_decimal(value: object, field: str, issues: IssueCollector) -> Decimal | None:
-    """Require a Decimal that satisfies the central precision policy.
-
-    The value must already be a Decimal: models do not convert strings or ints.
-    The policy itself (finite, at most 34 significant digits, exponent range) is
-    not restated here. It is delegated to ``to_decimal``, the same function the
-    parser uses, so direct and parsed construction cannot diverge.
-    """
-    if not isinstance(value, Decimal):
-        issues.add(field, f"must be a Decimal, got {type(value).__name__}")
-        return None
-    try:
-        return to_decimal(value, field=field)
-    except NumericPolicyError as exc:
-        issues.add(field, exc.reason)
-        return None
-
-
-def _check_positive_decimal(value: object, field: str, issues: IssueCollector) -> None:
-    number = _check_policy_decimal(value, field, issues)
-    if number is not None and number <= 0:
-        issues.add(field, f"must be positive, got {number}")
+def validate_currency(value: object, issues: IssueCollector, field: str = "currency") -> None:
+    """Currency policy (documented in conventions.py): ISO 4217 code *format* only."""
+    check_identifier(
+        value,
+        CURRENCY_PATTERN,
+        "a 3-letter upper-case ISO 4217 code format, e.g. 'INR'",
+        field,
+        issues,
+    )
 
 
 def _unhandled_instrument_type(instrument_type: Never) -> NoReturn:
@@ -158,22 +129,6 @@ def _unhandled_instrument_type(instrument_type: Never) -> NoReturn:
     )
 
 
-def _check_plain_date(value: object, field: str, issues: IssueCollector) -> bool:
-    # datetime is a subclass of date. A time component has no meaning in a
-    # term sheet, so it is rejected rather than silently truncated.
-    if isinstance(value, datetime) or not isinstance(value, date):
-        issues.add(field, "must be a calendar date (datetime.date, without a time)")
-        return False
-    return True
-
-
-def _check_instance(value: object, expected: type, field: str, issues: IssueCollector) -> bool:
-    if not isinstance(value, expected):
-        issues.add(field, f"must be a {expected.__name__}, got {type(value).__name__}")
-        return False
-    return True
-
-
 # --------------------------------------------------------------------------- models
 
 
@@ -186,13 +141,13 @@ class ConventionSet:
     calendar: str
 
     def __post_init__(self) -> None:
-        issues = IssueCollector()
+        issues = IssueCollector(TermSheetValidationError)
         self._collect_issues(issues)
         issues.raise_if_any()
 
     def _collect_issues(self, issues: IssueCollector) -> None:
-        _check_instance(self.day_count, DayCountConvention, "day_count", issues)
-        _check_instance(
+        check_instance(self.day_count, DayCountConvention, "day_count", issues)
+        check_instance(
             self.business_day_convention,
             BusinessDayConvention,
             "business_day_convention",
@@ -228,19 +183,18 @@ class TermSheet:
     coupon_frequency: CouponFrequency | None = None
 
     def __post_init__(self) -> None:
-        issues = IssueCollector()
+        issues = IssueCollector(TermSheetValidationError)
         self._collect_issues(issues)
         issues.raise_if_any()
 
     def _collect_issues(self, issues: IssueCollector) -> None:
-        type_ok = _check_instance(self.instrument_type, InstrumentType, "instrument_type", issues)
-        if not isinstance(self.currency, str) or CURRENCY_PATTERN.fullmatch(self.currency) is None:
-            issues.add("currency", "must be a 3-letter upper-case ISO 4217 code format, e.g. 'INR'")
-        _check_positive_decimal(self.principal, "principal", issues)
-        _check_positive_decimal(self.redemption_percent, "redemption_percent", issues)
+        type_ok = check_instance(self.instrument_type, InstrumentType, "instrument_type", issues)
+        validate_currency(self.currency, issues)
+        check_positive_decimal(self.principal, "principal", issues)
+        check_positive_decimal(self.redemption_percent, "redemption_percent", issues)
 
-        issue_ok = _check_plain_date(self.issue_date, "issue_date", issues)
-        maturity_ok = _check_plain_date(self.maturity_date, "maturity_date", issues)
+        issue_ok = check_plain_date(self.issue_date, "issue_date", issues)
+        maturity_ok = check_plain_date(self.maturity_date, "maturity_date", issues)
         if issue_ok and maturity_ok and self.maturity_date <= self.issue_date:
             issues.add(
                 "maturity_date",
@@ -248,7 +202,7 @@ class TermSheet:
                 f"got {self.maturity_date.isoformat()}",
             )
 
-        conventions_ok = _check_instance(self.conventions, ConventionSet, "conventions", issues)
+        conventions_ok = check_instance(self.conventions, ConventionSet, "conventions", issues)
 
         if not type_ok:
             return
@@ -264,7 +218,7 @@ class TermSheet:
         if self.coupon_rate is None:
             issues.add("coupon_rate", "is required for FIXED_RATE_BULLET")
         else:
-            rate = _check_policy_decimal(self.coupon_rate, "coupon_rate", issues)
+            rate = check_policy_decimal(self.coupon_rate, "coupon_rate", issues)
             if rate is None:
                 pass
             elif rate < 0:
@@ -288,7 +242,7 @@ class TermSheet:
         if self.coupon_frequency is None:
             issues.add("coupon_frequency", "is required for FIXED_RATE_BULLET")
         else:
-            _check_instance(self.coupon_frequency, CouponFrequency, "coupon_frequency", issues)
+            check_instance(self.coupon_frequency, CouponFrequency, "coupon_frequency", issues)
 
     def _check_zero_coupon(self, issues: IssueCollector, conventions_ok: bool) -> None:
         if self.coupon_rate is not None:
@@ -311,9 +265,9 @@ class Bond:
     term_sheet: TermSheet
 
     def __post_init__(self) -> None:
-        issues = IssueCollector()
+        issues = IssueCollector(TermSheetValidationError)
         validate_bond_id(self.bond_id, issues)
-        _check_instance(self.term_sheet, TermSheet, "term_sheet", issues)
+        check_instance(self.term_sheet, TermSheet, "term_sheet", issues)
         issues.raise_if_any()
 
     @property

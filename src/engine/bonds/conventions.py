@@ -6,9 +6,9 @@ This module only *names* conventions. It contains no calculations:
 * business-day adjustment and holiday calendars are applied in Phase 4
   (``engine.schedules.calendars``).
 
-The challenge PDF does not list any required convention (REQUIREMENTS.md
-OPEN-F2/F3/F4). Every identifier below is therefore a documented ASSUMPTION,
-taken from the candidate set in IMPLEMENTATION_PLAN.md. If an identifier does
+The challenge specification does not list any required convention. Every
+identifier below is therefore a documented ASSUMPTION: a deliberate starting
+set of common bond-market conventions. If an identifier does
 not appear here, the term-sheet parser rejects it. Nothing falls back silently
 to a default convention.
 
@@ -26,7 +26,7 @@ from typing import Final
 
 @unique
 class InstrumentType(Enum):
-    """Instrument types the engine supports (REQUIREMENTS.md OPEN-F11, ASSUMPTION).
+    """Instrument types the engine supports (ASSUMPTION: the challenge sets no scope).
 
     FIXED_RATE_BULLET: a fixed coupon paid periodically, with all principal
     repaid at maturity.
@@ -61,7 +61,7 @@ class CouponFrequency(IntEnum):
 
 @unique
 class DayCountConvention(Enum):
-    """Day-count convention identifiers (ASSUMPTION, REQUIREMENTS.md OPEN-F3).
+    """Day-count convention identifiers (ASSUMPTION: the challenge names none).
 
     Identifiers only; the fractions are implemented and tested in Phase 4.
     The 30/360 variants are named separately because they are not interchangeable:
@@ -97,7 +97,7 @@ class BusinessDayConvention(Enum):
 
 
 # Calendar references are validated identifiers, not an enum. Holiday calendars
-# are data (fixture-defined lists, REQUIREMENTS.md OPEN-F4), so new ones must be
+# are data (fixture-defined lists; the challenge supplies none), so new ones must be
 # addable without code changes. Phase 4 resolves each reference against the
 # registered calendars and rejects any it does not know. Here only the format is checked.
 CALENDAR_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Z][A-Z0-9_]{0,31}")

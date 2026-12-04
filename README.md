@@ -2,11 +2,12 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 2 complete (bond domain models).** Implemented so far: the pinned
-> environment, the Decimal precision policy, validated immutable bond and term-sheet models,
-> a term-sheet parser, and a containerised health check.
+> **Status: Phase 3 complete (market data).** Implemented so far: the pinned environment, the
+> Decimal precision policy, validated immutable bond and term-sheet models, a term-sheet parser,
+> validated market quotes, reference rates and yield curves, immutable fingerprinted market-data
+> snapshots, and a containerised health check.
 >
-> **Not implemented yet:** market data, day-count fractions, holiday calendars and business-day
+> **Not implemented yet:** day-count fractions, holiday calendars and business-day
 > adjustment, coupon schedules, cash flows, accrued interest, pricing and discounting, the yield
 > solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
 > sample evaluation data arrives in a later phase.
@@ -75,11 +76,17 @@ src/
     common/
       precision.py         central Decimal policy                          [implemented]
       exceptions.py        structured error hierarchy                      [implemented]
+      validation.py        shared field checks and input parsing helpers   [implemented]
     bonds/
       conventions.py       instrument / convention identifiers (no maths)  [implemented]
       models.py            immutable, validated TermSheet and Bond          [implemented]
       term_sheets.py       parse untrusted input into a Bond                [implemented]
-    market_data/ schedules/ cashflows/ pricing/ demand/ batch/   empty, later phases
+    market_data/
+      models.py            quotes, reference rates, tenors, units           [implemented]
+      curves.py            yield curves (no interpolation or discounting)   [implemented]
+      validation.py        checks across a whole snapshot                   [implemented]
+      snapshots.py         immutable, fingerprinted MarketDataSnapshot      [implemented]
+    schedules/ cashflows/ pricing/ demand/ batch/                empty, later phases
   cli/main.py              `health` command                                 [implemented]
   application/ api/ frontend/                                              empty, later phases
 tests/unit/
@@ -88,6 +95,9 @@ tests/unit/
   test_bond_models.py      direct model construction and invariants
   test_term_sheets.py      parsing untrusted term-sheet input
   test_cli_health.py       health command
+  test_market_data_models.py  quotes, rates, tenors, units, timestamps
+  test_curves.py           yield-curve validation
+  test_snapshots.py        snapshots, fingerprint, round trips, consistency
 ```
 
 ### Exceptions (`src/engine/common/exceptions.py`)
@@ -98,6 +108,8 @@ tests/unit/
 | `NumericPolicyError` | A number violates the precision policy, or decimal arithmetic faults. Has `.field` and `.reason`. |
 | `TermSheetValidationError` | A term sheet is malformed or inconsistent. `.issues` lists every `ValidationIssue(field, message)` found. |
 | `UnsupportedInstrumentError` | Subclass of the above: the instrument type or feature is recognised but not supported |
+| `MarketDataValidationError` | A quote, rate, curve or snapshot is malformed or inconsistent. `.issues` lists every problem. |
+| `MissingMarketDataError` | A snapshot lookup found nothing. Has `.kind` and `.key`. Missing data is never substituted. |
 
 All of them survive `copy.copy`, `copy.deepcopy` and `pickle` with their structured fields
 intact, so later phases can pass them between processes.
@@ -112,7 +124,7 @@ intact, so later phases can pass them between processes.
 - Output rounding needs an explicit number of decimal places **and** an explicit rounding mode. There is no
   default, because the challenge does not specify a quotation precision.
 - Each calculation runs in its own context (`financial_context()`). The global decimal context is never modified.
-- Bond models apply the **same** policy whether they are built directly or through the parser.
+- Bond and market-data models apply the **same** policy whether they are built directly or through the parser.
 
 ## Bond domain (`src/engine/bonds/`)
 
@@ -185,3 +197,61 @@ Whether a calendar identifier actually exists is checked then too.
   - a fixed-rate bond with a zero coupon must be declared `ZERO_COUPON`;
   - coupon rates above 1 (100%) are rejected, to catch percent/fraction mix-ups;
   - the supported convention lists are a deliberate starting set, because the challenge specifies none.
+
+## Market data (`src/engine/market_data/`)
+
+Market data enters pricing only through an explicit, immutable `MarketDataSnapshot`.
+`engine.market_data.parse_snapshot(mapping, max_observation_age_days=...)` builds one from
+untrusted input; `snapshot.to_dict()` turns it back into JSON-ready data.
+
+### What a snapshot holds
+
+| Item | Key | Rules |
+|------|-----|-------|
+| `MarketQuote` | instrument id + quote type | `CLEAN_PRICE` / `DIRTY_PRICE` must be > 0 and in `PERCENT_OF_PAR`, with no compounding or day count. `YIELD_TO_MATURITY` needs a rate unit (`DECIMAL_FRACTION`, `PERCENT` or `BASIS_POINTS`), compounding and day count, and must be above -100%. |
+| `RateObservation` | rate id + tenor (`1D`, `2W`, `3M`, `10Y`) | Rate unit, compounding and day count are required, never assumed. `12M` and `1Y` are different tenors. |
+| `YieldCurve` | curve id | Nodes keyed by maturity **date**, stored sorted, each strictly after the valuation date; at least one node. Zero-rate curves need a unit and compounding; discount-factor curves must omit both. Discount factors must be > 0 (they may exceed 1). |
+
+Every item also carries a currency (ISO 4217 format), an observation date and a source;
+quotes and rates may carry an `observed_at` timestamp with an explicit offset.
+
+### Snapshot validation
+
+- Duplicate and conflicting entries are both rejected. When two sources disagree, nothing is chosen silently.
+- An observation dated after the valuation date (look-ahead) is rejected.
+- Staleness is checked only against the limit the caller passes. There is no default; `None` disables the check explicitly.
+- An `observed_at` after the snapshot's `created_at` is rejected.
+- Every curve must have the snapshot's valuation date.
+- All quotes for one instrument must share a currency. All tenors of one reference rate must share
+  currency, compounding and day count. Different instruments may use different currencies.
+- Numbers must be strings or integers (floats are rejected); identifiers and units are kept exactly as given.
+
+### Fingerprint
+
+`snapshot.fingerprint` is `sha256:<hex>` over canonical JSON (sorted keys, no whitespace) of the
+market-data content: every observation field and the valuation date. Decimals are written in
+normalised plain notation (`100.00` and `1E+2` both become `100`; `-0` becomes `0`) and timestamps in
+UTC, so equal content always gives the same fingerprint, in any input order and in any process.
+`parse_snapshot` checks a supplied fingerprint against the content and rejects a mismatch.
+
+The fingerprint deliberately excludes `snapshot_id`, `created_at` and the staleness limit. It
+verifies content, not metadata, and it is a checksum, not a signature.
+
+**Schema version and compatibility.** The fingerprint input includes the schema id
+`bondforge.market-data-snapshot/v2`, so a change to the canonical encoding always changes the
+version and the hash. v2 replaced v1's scientific decimal text (`1E+2`) with plain notation
+(`100`) and maps `-0` to `0`. Consequences:
+
+- Fingerprints are not comparable across versions: the same market data has a different v1 and v2 fingerprint.
+- `parse_snapshot` rejects a snapshot that declares any other schema (including v1) instead of
+  reinterpreting it. A stored v1 snapshot must be re-created from its source data, which yields a v2 fingerprint.
+- A snapshot without a `schema` key is parsed under the current schema.
+- No v1 snapshots were ever persisted by this project, so nothing existing is invalidated.
+
+### Open market-data decisions
+
+- **Valuation cutoff instant:** look-ahead is checked on the observation *date* only. Turning a
+  valuation date into a cutoff instant needs a market timezone or close-time policy that the
+  challenge does not define, so none is assumed yet.
+- Source priority for conflicting quotes, the default staleness limit, curve interpolation and
+  extrapolation, and tenor-to-date conversion are decided in later phases.
