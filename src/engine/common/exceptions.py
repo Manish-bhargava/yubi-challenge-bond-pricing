@@ -3,11 +3,23 @@
 Every error the engine raises on purpose derives from :class:`BondForgeError`, so
 callers (CLI, API, batch runner) can tell expected validation failures apart from
 programming bugs. Later phases add domain-specific subclasses here as they need them.
+
+Serialisation
+-------------
+Exceptions with custom constructor arguments break Python's default
+``BaseException.__reduce__``. That default rebuilds an exception by calling
+``cls(*self.args)``, and ``args`` holds only the formatted message, not the
+structured fields. Every exception here therefore defines ``__reduce__``
+explicitly, so ``copy.copy``, ``copy.deepcopy`` and ``pickle`` (used when
+errors cross process boundaries, for example in multiprocess batch execution)
+rebuild the exception from its structured data, unchanged.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
+from typing import Any
 
 
 class BondForgeError(Exception):
@@ -28,6 +40,11 @@ class NumericPolicyError(BondForgeError, ValueError):
         super().__init__(f"{field}: {message}")
         self.field = field
         self.reason = message
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuild from the structured parts. ``field`` is keyword-only, so it is
+        # bound with functools.partial, which is itself picklable.
+        return (partial(type(self), field=self.field), (self.reason,), self.__dict__.copy())
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +68,9 @@ class TermSheetValidationError(BondForgeError, ValueError):
         self.issues: tuple[ValidationIssue, ...] = tuple(issues)
         detail = "; ".join(f"{issue.field}: {issue.message}" for issue in self.issues)
         super().__init__(f"invalid term sheet: {detail}")
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (self.issues,), self.__dict__.copy())
 
     @property
     def fields(self) -> frozenset[str]:

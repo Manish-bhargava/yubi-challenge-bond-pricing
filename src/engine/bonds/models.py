@@ -22,8 +22,33 @@ Units (documented ASSUMPTIONS, REQUIREMENTS.md OPEN-F10)
 * ``principal``: face amount in ``currency`` units.
 * ``coupon_rate``: annual rate as a *decimal fraction* (0.075 means 7.5%).
   Values above 1 are rejected, which catches percent/fraction mix-ups.
-* ``redemption_percent``: amount repaid at maturity as a percentage of
-  principal (100 means par).
+* ``redemption_percent``: amount repaid at maturity, as a *percentage number*
+  of principal: ``100`` means par and ``102.5`` means 102.5% of principal.
+  It is NOT a fraction, so ``1`` means 1% of principal, not par. It must be
+  greater than 0. No upper limit is imposed, because the challenge defines none.
+
+Accepted numeric and date ranges (no extra limits are imposed)
+--------------------------------------------------------------
+* Every Decimal field must satisfy the Phase 1 precision policy, whether the
+  model is built directly or through the parser. The same ``to_decimal`` check
+  runs in both cases: finite, at most 34 significant digits, exponent within
+  +/-999,999.
+* There is no minimum or maximum principal beyond "greater than 0" and the
+  precision policy.
+* Dates may be anything ``datetime.date`` can represent (0001-01-01 to 9999-12-31).
+* Before pricing is implemented, a *calculation safety policy* is still needed:
+  extreme but valid inputs (for example principal 1E+999999, or a maturity near
+  9999-12-31) could overflow decimal arithmetic or date arithmetic in later
+  phases. Those faults are trapped and raised (never silently wrong), but the
+  acceptable ranges must be decided explicitly.
+
+Project assumptions (not universal financial rules)
+---------------------------------------------------
+* Negative coupon rates are rejected for the current instrument scope. Some
+  markets have issued negative-coupon bonds; supporting them is a scope change.
+* A FIXED_RATE_BULLET with a zero coupon is rejected; declare it ZERO_COUPON.
+* Currency is checked for ISO 4217 *format* only (three upper-case letters),
+  not membership in the official ISO currency list.
 """
 
 from __future__ import annotations
@@ -31,7 +56,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Final
+from typing import Final, Never, NoReturn
 
 from engine.bonds.conventions import (
     BOND_ID_PATTERN,
@@ -43,8 +68,13 @@ from engine.bonds.conventions import (
     DayCountConvention,
     InstrumentType,
 )
-from engine.common.exceptions import NumericPolicyError, TermSheetValidationError, ValidationIssue
-from engine.common.precision import ensure_finite
+from engine.common.exceptions import (
+    NumericPolicyError,
+    TermSheetValidationError,
+    UnsupportedInstrumentError,
+    ValidationIssue,
+)
+from engine.common.precision import to_decimal
 
 # Sanity bound for coupon_rate as a decimal fraction (see module docstring).
 MAX_COUPON_RATE: Final[Decimal] = Decimal(1)
@@ -68,9 +98,6 @@ class IssueCollector:
     def fields(self) -> frozenset[str]:
         return frozenset(issue.field for issue in self._issues)
 
-    def __bool__(self) -> bool:
-        return bool(self._issues)
-
     def raise_if_any(self) -> None:
         if self._issues:
             raise TermSheetValidationError(self._issues)
@@ -90,14 +117,45 @@ def validate_bond_id(value: object, issues: IssueCollector) -> None:
         )
 
 
-def _check_positive_decimal(value: object, field: str, issues: IssueCollector) -> None:
+def _check_policy_decimal(value: object, field: str, issues: IssueCollector) -> Decimal | None:
+    """Require a Decimal that satisfies the central precision policy.
+
+    The value must already be a Decimal: models do not convert strings or ints.
+    The policy itself (finite, at most 34 significant digits, exponent range) is
+    not restated here. It is delegated to ``to_decimal``, the same function the
+    parser uses, so direct and parsed construction cannot diverge.
+    """
+    if not isinstance(value, Decimal):
+        issues.add(field, f"must be a Decimal, got {type(value).__name__}")
+        return None
     try:
-        number = ensure_finite(value, field=field)
+        return to_decimal(value, field=field)
     except NumericPolicyError as exc:
         issues.add(field, exc.reason)
-        return
-    if number <= 0:
+        return None
+
+
+def _check_positive_decimal(value: object, field: str, issues: IssueCollector) -> None:
+    number = _check_policy_decimal(value, field, issues)
+    if number is not None and number <= 0:
         issues.add(field, f"must be positive, got {number}")
+
+
+def _unhandled_instrument_type(instrument_type: Never) -> NoReturn:
+    """Fail closed for an instrument type that has no validation rules.
+
+    ``Never`` makes mypy report any InstrumentType member that the match in
+    ``TermSheet._collect_issues`` does not handle. If one reaches this function
+    at runtime anyway, it is rejected rather than skipping coupon validation.
+    """
+    raise UnsupportedInstrumentError(
+        [
+            ValidationIssue(
+                "instrument_type",
+                f"{instrument_type!r} has no validation rules and cannot be accepted",
+            )
+        ]
+    )
 
 
 def _check_plain_date(value: object, field: str, issues: IssueCollector) -> bool:
@@ -194,32 +252,39 @@ class TermSheet:
 
         if not type_ok:
             return
-        if self.instrument_type is InstrumentType.FIXED_RATE_BULLET:
-            self._check_fixed_coupon(issues)
-        elif self.instrument_type is InstrumentType.ZERO_COUPON:
-            self._check_zero_coupon(issues, conventions_ok)
+        match self.instrument_type:
+            case InstrumentType.FIXED_RATE_BULLET:
+                self._check_fixed_coupon(issues)
+            case InstrumentType.ZERO_COUPON:
+                self._check_zero_coupon(issues, conventions_ok)
+            case unhandled:
+                _unhandled_instrument_type(unhandled)
 
     def _check_fixed_coupon(self, issues: IssueCollector) -> None:
         if self.coupon_rate is None:
             issues.add("coupon_rate", "is required for FIXED_RATE_BULLET")
         else:
-            try:
-                rate = ensure_finite(self.coupon_rate, field="coupon_rate")
-            except NumericPolicyError as exc:
-                issues.add("coupon_rate", exc.reason)
-            else:
-                if rate <= 0:
-                    issues.add(
-                        "coupon_rate",
-                        f"must be positive for FIXED_RATE_BULLET, got {rate} "
-                        "(a bond with no coupon must be declared ZERO_COUPON)",
-                    )
-                elif rate > MAX_COUPON_RATE:
-                    issues.add(
-                        "coupon_rate",
-                        f"must be a decimal fraction no greater than {MAX_COUPON_RATE} "
-                        f"(0.075 means 7.5%), got {rate}",
-                    )
+            rate = _check_policy_decimal(self.coupon_rate, "coupon_rate", issues)
+            if rate is None:
+                pass
+            elif rate < 0:
+                issues.add(
+                    "coupon_rate",
+                    f"negative coupon rates are not supported in the current instrument "
+                    f"scope (project assumption), got {rate}",
+                )
+            elif rate == 0:
+                issues.add(
+                    "coupon_rate",
+                    "must be positive for FIXED_RATE_BULLET; a bond with no coupon must be "
+                    "declared ZERO_COUPON",
+                )
+            elif rate > MAX_COUPON_RATE:
+                issues.add(
+                    "coupon_rate",
+                    f"must be a decimal fraction no greater than {MAX_COUPON_RATE} "
+                    f"(0.075 means 7.5%), got {rate}",
+                )
         if self.coupon_frequency is None:
             issues.add("coupon_frequency", "is required for FIXED_RATE_BULLET")
         else:

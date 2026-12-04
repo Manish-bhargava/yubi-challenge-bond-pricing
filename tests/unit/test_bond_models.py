@@ -5,11 +5,14 @@ from __future__ import annotations
 import dataclasses
 from datetime import date, datetime
 from decimal import Decimal
+from enum import Enum
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from engine.bonds import models as bond_models
+from engine.bonds import parse_bond
 from engine.bonds.conventions import (
     BusinessDayConvention,
     CouponFrequency,
@@ -17,7 +20,7 @@ from engine.bonds.conventions import (
     InstrumentType,
 )
 from engine.bonds.models import Bond, ConventionSet, TermSheet
-from engine.common.exceptions import TermSheetValidationError
+from engine.common.exceptions import TermSheetValidationError, UnsupportedInstrumentError
 
 CONVENTIONS = ConventionSet(
     day_count=DayCountConvention.ACT_365_FIXED,
@@ -305,3 +308,130 @@ def test_property_principal_validity_matches_sign(principal: Decimal) -> None:
         assert TermSheet(**terms).principal == principal  # type: ignore[arg-type]
     else:
         assert issue_fields(terms) == {"principal"}
+
+
+# --------------------------------------------------------------------------- audit regressions
+# Exhaustive instrument handling: an unhandled type must fail closed.
+
+
+class _ExtendedInstrumentType(Enum):
+    """Simulates a future InstrumentType member that has no validation rules yet."""
+
+    FIXED_RATE_BULLET = "FIXED_RATE_BULLET"
+    ZERO_COUPON = "ZERO_COUPON"
+    STEP_UP = "STEP_UP"
+
+
+@pytest.fixture
+def extended_instrument_types(monkeypatch: pytest.MonkeyPatch) -> type[_ExtendedInstrumentType]:
+    monkeypatch.setattr(bond_models, "InstrumentType", _ExtendedInstrumentType)
+    return _ExtendedInstrumentType
+
+
+@pytest.mark.parametrize(
+    "coupon",
+    [
+        {"coupon_rate": None, "coupon_frequency": None},
+        {"coupon_rate": Decimal("0.05"), "coupon_frequency": CouponFrequency.ANNUAL},
+        {"coupon_rate": Decimal("-1"), "coupon_frequency": None},
+    ],
+)
+def test_unhandled_instrument_type_is_rejected_not_skipped(
+    extended_instrument_types: type[_ExtendedInstrumentType], coupon: dict[str, object]
+) -> None:
+    terms = fixed_terms(instrument_type=extended_instrument_types.STEP_UP, **coupon)
+    with pytest.raises(UnsupportedInstrumentError, match="no validation rules") as info:
+        TermSheet(**terms)  # type: ignore[arg-type]
+    assert info.value.fields == {"instrument_type"}
+
+
+def test_handled_types_still_dispatch_under_the_extended_enum(
+    extended_instrument_types: type[_ExtendedInstrumentType],
+) -> None:
+    # Shows the patched enum is the one the match statement sees, so the
+    # rejection above really comes from the fall-through branch.
+    terms = fixed_terms(
+        instrument_type=extended_instrument_types.FIXED_RATE_BULLET, coupon_rate=None
+    )
+    assert issue_fields(terms) == {"coupon_rate"}
+
+
+# Decimal precision policy: direct construction and the parser must agree.
+
+POLICY_VIOLATIONS = {
+    "35_significant_digits": "1." + "2" * 34,
+    "exponent_above_range": "1E+1000000",
+    "exponent_below_range": "1E-1000000",
+}
+POLICY_FIELDS = ["principal", "coupon_rate", "redemption_percent"]
+
+
+@pytest.mark.parametrize("field", POLICY_FIELDS)
+@pytest.mark.parametrize("raw", list(POLICY_VIOLATIONS.values()), ids=list(POLICY_VIOLATIONS))
+def test_precision_violations_rejected_by_both_entry_points(field: str, raw: str) -> None:
+    with pytest.raises(TermSheetValidationError) as direct:
+        TermSheet(**fixed_terms(**{field: Decimal(raw)}))  # type: ignore[arg-type]
+    with pytest.raises(TermSheetValidationError) as parsed:
+        parse_bond(_raw_term_sheet(**{field: raw}))
+    assert direct.value.fields == parsed.value.fields == {field}
+    assert direct.value.issues == parsed.value.issues
+
+
+@pytest.mark.parametrize("field", POLICY_FIELDS)
+def test_34_significant_digits_accepted_by_both_entry_points(field: str) -> None:
+    raw = "0." + "1" * 34
+    direct = TermSheet(**fixed_terms(**{field: Decimal(raw)}))  # type: ignore[arg-type]
+    parsed = parse_bond(_raw_term_sheet(**{field: raw})).term_sheet
+    assert getattr(direct, field) == getattr(parsed, field) == Decimal(raw)
+
+
+def test_direct_construction_still_requires_decimal_not_str_or_int() -> None:
+    # Reusing to_decimal must not widen direct construction to accept str or int.
+    assert issue_fields(fixed_terms(coupon_rate="0.05")) == {"coupon_rate"}
+    assert issue_fields(fixed_terms(redemption_percent=100)) == {"redemption_percent"}
+
+
+def _raw_term_sheet(**overrides: object) -> dict[str, object]:
+    raw: dict[str, object] = {
+        "bond_id": "B1",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "1000000",
+        "issue_date": "2024-01-15",
+        "maturity_date": "2029-01-15",
+        "coupon_rate": "0.075",
+        "coupon_frequency": "SEMI_ANNUAL",
+        "day_count": "ACT_365_FIXED",
+        "business_day_convention": "FOLLOWING",
+        "calendar": "WEEKENDS_ONLY",
+        "redemption_percent": "100",
+    }
+    raw.update(overrides)
+    return raw
+
+
+# Documented financial policies.
+
+
+def test_negative_coupon_rejection_is_reported_as_a_project_assumption() -> None:
+    with pytest.raises(TermSheetValidationError, match="project assumption"):
+        TermSheet(**fixed_terms(coupon_rate=Decimal("-0.005")))  # type: ignore[arg-type]
+
+
+def test_zero_coupon_rate_on_fixed_bond_points_to_zero_coupon_type() -> None:
+    with pytest.raises(TermSheetValidationError, match="declared ZERO_COUPON"):
+        TermSheet(**fixed_terms(coupon_rate=Decimal(0)))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("redemption", ["1", "100", "102.5", "100000"])
+def test_redemption_percent_is_a_percentage_number_without_upper_limit(redemption: str) -> None:
+    # "1" means 1% of principal (not par); no arbitrary upper limit is imposed.
+    sheet = TermSheet(**fixed_terms(redemption_percent=Decimal(redemption)))  # type: ignore[arg-type]
+    assert sheet.redemption_percent == Decimal(redemption)
+
+
+def test_no_extra_date_restrictions_beyond_python_date_range() -> None:
+    earliest = TermSheet(**fixed_terms(issue_date=date.min))  # type: ignore[arg-type]
+    latest = TermSheet(**fixed_terms(maturity_date=date.max))  # type: ignore[arg-type]
+    assert earliest.issue_date == date(1, 1, 1)
+    assert latest.maturity_date == date(9999, 12, 31)
