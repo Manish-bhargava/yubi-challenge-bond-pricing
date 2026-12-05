@@ -2,7 +2,7 @@
 **Candidate Name:** Manish Bhargava
 **Institution & Roll Identifier:** VIT-AP University | 23bce7630
 **GitHub Repository Link:** https://github.com/Manish-bhargava/yubi-challenge-bond-pricing
-**Target Commit Hash:** [TO BE FILLED: frozen commit SHA]
+**Target Commit Hash:** f03eae33b723626f2f72f1c57c8fef22eab2c161
 
 ## 1. Problem Definition
 
