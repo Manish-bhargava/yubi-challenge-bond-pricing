@@ -33,6 +33,7 @@ fingerprint, so a price can be traced to the exact market data used.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -49,6 +50,7 @@ from engine.common.validation import (
     check_policy_decimal,
     check_positive_decimal,
 )
+from engine.market_data.curves import YieldCurve
 from engine.market_data.snapshots import MarketDataSnapshot
 from engine.pricing.discounting import DiscountCurve
 from engine.schedules.generator import CouponSchedule
@@ -130,6 +132,33 @@ def price_bond(
     settlement_date: date,
 ) -> BondPrice:
     """Dirty, accrued and clean price of ``bond`` at ``settlement_date`` (see module doc)."""
+    return price_bond_using(
+        bond,
+        schedule,
+        snapshot,
+        curve_id=curve_id,
+        settlement_date=settlement_date,
+        discount_curve=DiscountCurve.from_yield_curve,
+    )
+
+
+def price_bond_using(
+    bond: Bond,
+    schedule: CouponSchedule,
+    snapshot: MarketDataSnapshot,
+    *,
+    curve_id: str,
+    settlement_date: date,
+    discount_curve: Callable[[YieldCurve], DiscountCurve],
+) -> BondPrice:
+    """The single pricing path, with the discount-curve construction supplied.
+
+    ``discount_curve`` is called once, at the same step as in :func:`price_bond`
+    (after the settlement and currency checks), with the snapshot's curve. It
+    must return what :meth:`DiscountCurve.from_yield_curve` returns for that
+    curve (or raise what it raises). The batch engine passes a builder that
+    builds each curve once per batch; every formula stays here, in one place.
+    """
     issues = IssueCollector(PricingError)
     check_instance(snapshot, MarketDataSnapshot, "snapshot", issues)
     check_instance(curve_id, str, "curve_id", issues)
@@ -145,7 +174,7 @@ def price_bond(
             f"{bond.term_sheet.currency}; currencies are never mixed",
         )
         issues.raise_if_any()
-    discount = DiscountCurve.from_yield_curve(curve)
+    discount = discount_curve(curve)
     settlement_factor = discount.discount_factor(settlement_date)
     valuations: list[CashFlowValuation] = []
     for flow in generate_cash_flows(bond, schedule).cash_flows:

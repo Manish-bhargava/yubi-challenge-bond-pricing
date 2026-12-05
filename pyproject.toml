@@ -28,15 +28,21 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
-addopts = "-q --strict-markers --strict-config"
+# tests/performance holds the deterministic workload generator shared by the
+# batch tests and scripts/run_benchmarks.py.
+pythonpath = ["src", "tests/performance"]
+# Timing checks are machine-dependent, so they run only via `make bench-check`.
+addopts = "-q --strict-markers --strict-config -m 'not performance'"
+markers = [
+    "performance: wall-clock timing checks (run with `make bench-check`)",
+]
 xfail_strict = true
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-mypy_path = "src"
-files = ["src/engine", "src/cli", "tests"]
+mypy_path = "src:tests/performance"
+files = ["src/engine", "src/cli", "tests", "scripts"]
 explicit_package_bases = true
 
 [tool.ruff]

@@ -3,7 +3,7 @@ IMAGE ?= bondforge:local
 UV    ?= uv
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock-check test lint format-check typecheck check health docker-build docker-run run
+.PHONY: help install lock-check test lint format-check typecheck check health docker-build docker-run run bench bench-check
 
 help: ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -27,6 +27,12 @@ typecheck: ## Static type check with mypy (strict)
 	$(UV) run --frozen mypy
 
 check: lock-check lint format-check typecheck test ## Run every local quality gate
+
+bench: ## Benchmark batch pricing (reference vs optimised) and write benchmarks/results.json
+	$(UV) run --frozen python scripts/run_benchmarks.py --output benchmarks/results.json
+
+bench-check: ## Wall-clock performance checks (machine-dependent, so not part of `check`)
+	$(UV) run --frozen pytest -m performance tests/performance
 
 health: ## Run the health check locally (no Docker)
 	PYTHONPATH=src $(UV) run --frozen python -m cli.main health

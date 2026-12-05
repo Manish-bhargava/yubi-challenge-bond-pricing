@@ -1,0 +1,186 @@
+{
+  "batches": [
+    {
+      "failed": 0,
+      "memory": {
+        "peak_mib": 0.06,
+        "retained_by_result_mib": 0.01,
+        "valued_cash_flows": 2
+      },
+      "optimised": {
+        "max_s": 0.0122,
+        "median_s": 0.0122,
+        "min_s": 0.0122,
+        "ms_per_bond": 12.2045,
+        "runs": 5,
+        "throughput_bonds_per_s": 81.9
+      },
+      "parity_with_reference": true,
+      "reference": {
+        "max_s": 0.0123,
+        "median_s": 0.0122,
+        "min_s": 0.0121,
+        "ms_per_bond": 12.221,
+        "runs": 5,
+        "throughput_bonds_per_s": 81.8
+      },
+      "size": 1,
+      "speedup_median": 1.0,
+      "succeeded": 1
+    },
+    {
+      "failed": 0,
+      "memory": {
+        "peak_mib": 0.17,
+        "retained_by_result_mib": 0.11,
+        "valued_cash_flows": 155
+      },
+      "optimised": {
+        "max_s": 0.0194,
+        "median_s": 0.0194,
+        "min_s": 0.0193,
+        "ms_per_bond": 1.9353,
+        "runs": 5,
+        "throughput_bonds_per_s": 516.7
+      },
+      "parity_with_reference": true,
+      "reference": {
+        "max_s": 0.0697,
+        "median_s": 0.0696,
+        "min_s": 0.0695,
+        "ms_per_bond": 6.9597,
+        "runs": 5,
+        "throughput_bonds_per_s": 143.7
+      },
+      "size": 10,
+      "speedup_median": 3.59,
+      "succeeded": 10
+    },
+    {
+      "failed": 2,
+      "memory": {
+        "peak_mib": 3.67,
+        "retained_by_result_mib": 3.61,
+        "valued_cash_flows": 6387
+      },
+      "optimised": {
+        "max_s": 0.2941,
+        "median_s": 0.2894,
+        "min_s": 0.2864,
+        "ms_per_bond": 2.8943,
+        "runs": 5,
+        "throughput_bonds_per_s": 345.5
+      },
+      "parity_with_reference": true,
+      "reference": {
+        "max_s": 0.962,
+        "median_s": 0.9091,
+        "min_s": 0.9038,
+        "ms_per_bond": 9.0915,
+        "runs": 5,
+        "throughput_bonds_per_s": 110.0
+      },
+      "size": 100,
+      "speedup_median": 3.14,
+      "succeeded": 98
+    },
+    {
+      "failed": 20,
+      "memory": {
+        "peak_mib": 36.68,
+        "retained_by_result_mib": 36.58,
+        "valued_cash_flows": 67110
+      },
+      "optimised": {
+        "max_s": 3.0268,
+        "median_s": 3.0038,
+        "min_s": 2.9653,
+        "ms_per_bond": 3.0038,
+        "runs": 5,
+        "throughput_bonds_per_s": 332.9
+      },
+      "parity_with_reference": true,
+      "reference": {
+        "max_s": 9.3482,
+        "median_s": 9.3407,
+        "min_s": 9.3185,
+        "ms_per_bond": 9.3407,
+        "runs": 5,
+        "throughput_bonds_per_s": 107.1
+      },
+      "size": 1000,
+      "speedup_median": 3.11,
+      "succeeded": 980
+    },
+    {
+      "failed": 200,
+      "memory": {
+        "peak_mib": 366.2,
+        "retained_by_result_mib": 365.69,
+        "valued_cash_flows": 673237
+      },
+      "optimised": {
+        "max_s": 33.692,
+        "median_s": 31.5905,
+        "min_s": 30.3761,
+        "ms_per_bond": 3.159,
+        "runs": 3,
+        "throughput_bonds_per_s": 316.6
+      },
+      "size": 10000,
+      "succeeded": 9800
+    }
+  ],
+  "environment": {
+    "code_sha256": "4b04a29af1b5a038e52f71a145313ffaf809b2b8829dc0435ea88a11eb115b8b",
+    "cpu": "Apple M2",
+    "decimal_policy": {
+      "exponent_range": [
+        -999999,
+        999999
+      ],
+      "float_inputs": "rejected",
+      "internal_rounding": "ROUND_HALF_EVEN",
+      "output_rounding": "explicit places and mode required; no default",
+      "precision_significant_digits": 34,
+      "trapped_signals": [
+        "DivisionByZero",
+        "FloatOperation",
+        "InvalidOperation",
+        "Overflow",
+        "Underflow"
+      ]
+    },
+    "git_commit": "e88b11e1f96a403acea326c45550e9f3b532cc4f",
+    "git_worktree_clean": false,
+    "machine": "arm64",
+    "os": "macOS-26.3-arm64-arm-64bit",
+    "python": "3.12.12",
+    "python_implementation": "CPython",
+    "uv_lock_sha256": "1546ee9ce0f99a4a2ed5eb49b55727ecb572828004ab2880937806f47fd978af"
+  },
+  "method": {
+    "gc": "enabled",
+    "invalid_every": 50,
+    "latency_warmup_calls": 50,
+    "memory": "tracemalloc, separate untimed pass",
+    "percentiles": "nearest rank",
+    "repeats": 5,
+    "repeats_at_or_above_10000_items": 3,
+    "timer": "time.perf_counter_ns",
+    "warmup_runs_per_batch_size": 1,
+    "workload": "tests/performance/workloads.py (synthetic, deterministic)"
+  },
+  "single_bond_latency": {
+    "ms": {
+      "max": 28.746,
+      "mean": 9.2537,
+      "min": 0.563,
+      "p50": 12.402,
+      "p95": 19.2406,
+      "p99": 26.0535
+    },
+    "path": "generate_schedule + price_bond (curve converted per call)",
+    "samples": 1000
+  }
+}

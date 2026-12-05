@@ -2,16 +2,16 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 7 implemented (price elasticity of demand), pending review.**
+> **Status: Phase 8 implemented (batch pricing and benchmarks), pending review.**
 > Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
 > bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
 > yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
 > business calendars with business-day adjustment, coupon schedule generation, contractual cash
 > flows (coupons and redemption), accrued interest, curve-based dirty and clean prices, price
-> elasticity of demand (arc elasticity, demand models, price scenarios), and a containerised
-> health check.
+> elasticity of demand (arc elasticity, demand models, price scenarios), batch pricing with
+> measured benchmarks, and a containerised health check.
 >
-> **Not implemented yet:** yield-based pricing, the yield solver, batch pricing, the API and the frontend. The end-to-end run on
+> **Not implemented yet:** yield-based pricing, the yield solver, the file-based pricing command, the API and the frontend. The end-to-end run on
 > sample evaluation data arrives in a later phase.
 
 ## One command
@@ -46,6 +46,8 @@ make install      # uv sync --frozen: exact versions from uv.lock, dev tools inc
 make test         # pytest
 make check        # lock-check + ruff lint + ruff format check + mypy --strict + pytest
 make health       # run the health check locally without Docker
+make bench        # benchmark batch pricing, write benchmarks/results.json (several minutes)
+make bench-check  # wall-clock check that batch pricing is at least 2x the reference
 make help         # list every target
 ```
 
@@ -58,6 +60,8 @@ make help         # list every target
 | `typecheck` | mypy in strict mode |
 | `check` | All of the above |
 | `health` | Local health check |
+| `bench` | Batch-pricing benchmark: reference vs optimised, parity, latency, memory |
+| `bench-check` | Timing check (`pytest -m performance`); machine-dependent, so not part of `check` |
 | `docker-build` / `docker-run` | Build the image / run it |
 | `run` | `docker-build` + `docker-run` |
 
@@ -106,7 +110,8 @@ src/
       demand_curve.py      linear and constant-elasticity demand models     [implemented]
       scenarios.py         price-scenario analysis                          [implemented]
       linking.py           clean price per 100 from a pricing result        [implemented]
-    batch/                                                       empty, later phase
+    batch/
+      pricing.py           batch pricing against one snapshot               [implemented]
   cli/main.py              `health` command                                 [implemented]
   application/ api/ frontend/                                              empty, later phases
 tests/unit/
@@ -128,6 +133,15 @@ tests/unit/
   test_elasticity.py       arc elasticity, observations, provenance, classification
   test_demand_curve.py     linear and constant-elasticity models
   test_demand_scenarios.py price scenarios, link to pricing, module independence
+  test_batch_pricing.py    batch contract, failures, order, exact parity with price_bond
+tests/performance/
+  workloads.py             deterministic synthetic workloads (tests and benchmarks)
+  test_batch_guards.py     curve converted once per batch, schedule once per item
+  test_batch_timing.py     batch >= 2x reference (marker `performance`, `make bench-check`)
+scripts/
+  run_benchmarks.py        the benchmark behind `make bench`
+benchmarks/
+  results.json             the measured results quoted below
 ```
 
 ### Exceptions (`src/engine/common/exceptions.py`)
@@ -575,3 +589,95 @@ market demand: every input is supplied by the caller, and every output says wher
   two supplied points; it says nothing about demand outside them.
 - Arc elasticity combines exactly two observations; it does not order or select points from a
   larger set.
+
+## Batch pricing (`src/engine/batch/`)
+
+`price_batch(items, snapshot, calendars)` prices many bonds against one market-data snapshot.
+Each `BatchItem` holds a validated `Bond`, the `curve_id` to price on, the `settlement_date`, and
+optionally `stub` / `end_of_month` with the same meaning as in `generate_schedule`. `calendars`
+maps calendar id to `BusinessCalendar`.
+
+```python
+result = price_batch(items, snapshot, {"WEEKENDS_ONLY": calendar})
+result.succeeded, result.failed  # counts; succeeded + failed == len(items)
+for item in result.items:  # same order as the input, item.index = 0..n-1
+    if item.price is not None:  # a BondPrice, exactly as price_bond returns it
+        print(item.bond_id, item.price.clean_price_per_100)
+    else:  # an ItemFailure: error_type, message, issues
+        print(item.bond_id, item.failure.error_type, item.failure.message)
+```
+
+- **Batch-level errors** (`PricingError`, nothing priced): an empty or invalid item list, an
+  item that is not a `BatchItem` (or has fields of the wrong type), **duplicate bond ids**, a
+  snapshot of the wrong type, or calendars that are not a mapping of `BusinessCalendar` by id.
+- **Per-item failures:** any engine error (`BondForgeError`) while pricing one item, for example
+  an invalid settlement date, a missing curve or curve point, a schedule that needs a stub
+  decision, or a calendar the batch was not given. It is recorded on that item with its type,
+  message and field issues; the other items are priced. Nothing is skipped silently.
+- **Programming errors** (anything that is not a `BondForgeError`) are not caught: they stop the
+  batch.
+- **Exact parity:** every item is priced by the same function as `price_bond`, so a result is
+  exactly the standalone result (equal values and identical digits), and a failure is exactly the
+  error `price_bond` raises. Tests check this without any tolerance.
+- **What is reused:** each curve the batch uses is converted to discount factors once, from this
+  snapshot only (a curve that cannot be converted is tried once and reported on each of its
+  items). Nothing is cached between batches. There is no concurrency; items are priced in order.
+- `price_batch_reference` does exactly the same work but converts the curve for every item, as a
+  standalone `price_bond` call does. It exists to measure the optimisation and prove parity.
+
+## Performance (measured)
+
+From `make bench`, which writes `benchmarks/results.json`. These are the figures of one run on
+one machine; other hardware will differ.
+
+- **Environment:** Apple M2 (arm64), macOS-26.3-arm64-arm-64bit, Python 3.12.12. `uv.lock`
+  SHA-256 `1546ee9ce0f99a4a…`.
+- **Code measured:** `code_sha256` `4b04a29af1b5a038…` in the results file is a SHA-256 over every
+  Python file under `src/engine` and `tests/performance/workloads.py` (path and bytes, in path
+  order). It does not cover `scripts/run_benchmarks.py` or the tests. The run was made on the
+  uncommitted Phase 8 work, so the file's `git_commit` is the parent commit and
+  `git_worktree_clean` is false; the digest is what identifies the code that was measured.
+- **Workload** (`tests/performance/workloads.py`, synthetic and deterministic): fixed-rate and
+  zero-coupon bonds of 2 to 30 years mixing all coupon frequencies, day counts and business-day
+  conventions; half on a 129-node zero curve, half on a 10-node discount-factor curve; every 50th
+  item invalid on purpose. Settlement 2024-01-16.
+- **Method:** `time.perf_counter_ns`; one warm-up run per batch size, then 5 timed runs (3 at
+  10,000 items); median reported. Garbage collection enabled. Memory from a separate, untimed
+  `tracemalloc` pass (Python allocations only).
+
+Single-bond latency (`generate_schedule` + `price_bond`, 1000 bonds after
+50 warm-up calls), in ms: p50 12.402, p95 19.2406, p99 26.0535, mean 9.2537,
+min 0.563, max 28.746. The spread reflects the workload: bonds on the 129-node curve pay for
+converting that curve on every call.
+
+| Batch size | OK / failed | Runs | Optimised median (s) | Bonds/s | ms/bond | Reference median (s) | Bonds/s | Speed-up | Parity | Peak memory (MiB) | Valued cash flows |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|:--|---:|---:|
+| 1 | 1 / 0 | 5 | 0.0122 | 81.9 | 12.2045 | 0.0122 | 81.8 | 1.0x | exact | 0.06 | 2 |
+| 10 | 10 / 0 | 5 | 0.0194 | 516.7 | 1.9353 | 0.0696 | 143.7 | 3.59x | exact | 0.17 | 155 |
+| 100 | 98 / 2 | 5 | 0.2894 | 345.5 | 2.8943 | 0.9091 | 110.0 | 3.14x | exact | 3.67 | 6,387 |
+| 1,000 | 980 / 20 | 5 | 3.0038 | 332.9 | 3.0038 | 9.3407 | 107.1 | 3.11x | exact | 36.68 | 67,110 |
+| 10,000 | 9,800 / 200 | 3 | 31.5905 | 316.6 | 3.159 | not run | – | – | – | 366.2 | 673,237 |
+
+- **Parity:** at every size where the reference ran, the optimised and reference results were
+  equal and had identical `repr`. The reference was not run at 10,000 items (about 9 ms per bond
+  would make each run take about 90 s).
+- **Scaling:** close to linear. Time per bond rises slightly from 2.89 ms (100 items) to 3.16 ms
+  (10,000 items). The 10-item batch is cheaper per bond (1.94 ms) because its bonds happen to be
+  shorter, with fewer cash flows (155 in total). A batch of 1 costs the same as a standalone call
+  because there is nothing to share.
+- **Speed-up:** about 3x on this workload (3.11x to 3.59x from 10 to 1,000 items). The only
+  difference between the two paths is that the reference converts the curve again for every bond;
+  a separate profile showed that conversion dominates a standalone call on the 129-node curve.
+  What remains per bond is the schedule, the cash flows and one interpolated discount factor per
+  cash flow, which is why the gain is not larger on this mixed workload.
+- **Memory** grows linearly with batch size. From 100 bonds up, the peak is almost entirely the
+  result kept afterwards (3.61 of 3.67 MiB at 100 bonds, 36.58 of 36.68 at 1,000, 365.69 of
+  366.2 at 10,000); smaller batches have proportionally more working and measurement overhead
+  (0.01 of 0.06 MiB at 1 bond, 0.11 of 0.17 at 10). At 10,000 bonds with 673,237 valued cash
+  flows that is about 570 bytes of result per valued cash flow (total retained memory divided by
+  that count). A summary-only result without
+  per-cash-flow detail is the remedy if this becomes a limit; it is not implemented.
+- **Checks:** `make bench-check` requires the batch to be at least 2x faster than the reference on
+  50 bonds on the 129-node curve (best of 3 each, same process). The default test suite checks,
+  without timing, that each curve is converted once per batch and each schedule generated once
+  per item.
