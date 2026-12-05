@@ -17,10 +17,13 @@ import pytest
 from engine.bonds import parse_bond
 from engine.common.exceptions import (
     BondForgeError,
+    CalendarError,
+    DayCountError,
     DomainValidationError,
     MarketDataValidationError,
     MissingMarketDataError,
     NumericPolicyError,
+    ScheduleError,
     TermSheetValidationError,
     UnsupportedInstrumentError,
     ValidationIssue,
@@ -162,3 +165,26 @@ def test_term_sheet_and_market_data_errors_share_a_base_but_stay_distinct() -> N
     assert issubclass(TermSheetValidationError, DomainValidationError)
     assert issubclass(MarketDataValidationError, DomainValidationError)
     assert not issubclass(MarketDataValidationError, TermSheetValidationError)
+
+
+@round_trip
+@pytest.mark.parametrize(
+    ("error_type", "prefix"),
+    [
+        (DayCountError, "invalid day-count input"),
+        (CalendarError, "invalid calendar input"),
+        (ScheduleError, "invalid schedule input"),
+    ],
+)
+def test_phase_4_errors_round_trip(
+    trip: Callable[[BaseException], BaseException],
+    error_type: type[DomainValidationError],
+    prefix: str,
+) -> None:
+    error = error_type([ValidationIssue("stub", "an explicit stub rule is required")])
+    restored = trip(error)
+    assert type(restored) is error_type
+    assert isinstance(restored, DomainValidationError)
+    assert isinstance(restored, ValueError)
+    assert restored.issues == error.issues
+    assert str(restored) == f"{prefix}: stub: an explicit stub rule is required"

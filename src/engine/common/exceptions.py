@@ -96,6 +96,24 @@ class MarketDataValidationError(DomainValidationError):
     _prefix: ClassVar[str] = "invalid market data"
 
 
+class DayCountError(DomainValidationError):
+    """Inputs to a day-count calculation are invalid (bad dates, missing reference periods)."""
+
+    _prefix: ClassVar[str] = "invalid day-count input"
+
+
+class CalendarError(DomainValidationError):
+    """A business calendar is invalid, or a date lies outside the calendar's declared coverage."""
+
+    _prefix: ClassVar[str] = "invalid calendar input"
+
+
+class ScheduleError(DomainValidationError):
+    """A coupon schedule cannot be generated from the given terms without guessing."""
+
+    _prefix: ClassVar[str] = "invalid schedule input"
+
+
 class MissingMarketDataError(BondForgeError, LookupError):
     """Required market data is absent from a snapshot.
 

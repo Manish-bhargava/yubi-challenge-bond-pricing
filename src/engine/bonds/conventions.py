@@ -2,9 +2,9 @@
 
 This module only *names* conventions. It contains no calculations:
 
-* day-count fractions are computed in Phase 4 (``engine.schedules.day_count``);
-* business-day adjustment and holiday calendars are applied in Phase 4
-  (``engine.schedules.calendars``).
+* day-count fractions are computed in ``engine.schedules.day_count``;
+* business-day adjustment and holiday calendars are applied in
+  ``engine.schedules.calendars``.
 
 The challenge specification does not list any required convention. Every
 identifier below is therefore a documented ASSUMPTION: a deliberate starting
@@ -63,7 +63,7 @@ class CouponFrequency(IntEnum):
 class DayCountConvention(Enum):
     """Day-count convention identifiers (ASSUMPTION: the challenge names none).
 
-    Identifiers only; the fractions are implemented and tested in Phase 4.
+    The fractions are implemented in ``engine.schedules.day_count``.
     The 30/360 variants are named separately because they are not interchangeable:
 
     * THIRTY_360_BOND_BASIS: 30/360 "Bond Basis" (ISDA 2006 s4.16(f)).
@@ -88,12 +88,24 @@ FREQUENCY_DEPENDENT_DAY_COUNTS: Final[frozenset[DayCountConvention]] = frozenset
 
 @unique
 class BusinessDayConvention(Enum):
-    """How a payment date that falls on a non-business day is moved (applied in Phase 4)."""
+    """How a payment date that falls on a non-business day is moved.
+
+    Applied by ``engine.schedules.calendars.BusinessCalendar.adjust``:
+
+    * UNADJUSTED: the date is kept, even if it is not a business day.
+    * FOLLOWING: the first business day on or after the date.
+    * MODIFIED_FOLLOWING: FOLLOWING, unless that lands in the next calendar
+      month, in which case PRECEDING.
+    * PRECEDING: the last business day on or before the date.
+    * MODIFIED_PRECEDING: PRECEDING, unless that lands in the previous calendar
+      month, in which case FOLLOWING.
+    """
 
     UNADJUSTED = "UNADJUSTED"
     FOLLOWING = "FOLLOWING"
     MODIFIED_FOLLOWING = "MODIFIED_FOLLOWING"
     PRECEDING = "PRECEDING"
+    MODIFIED_PRECEDING = "MODIFIED_PRECEDING"
 
 
 # Calendar references are validated identifiers, not an enum. Holiday calendars

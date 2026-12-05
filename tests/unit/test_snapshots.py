@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import engine
 from engine.bonds import DayCountConvention
 from engine.common.exceptions import MarketDataValidationError, MissingMarketDataError
 from engine.market_data import (
@@ -35,7 +36,11 @@ from engine.market_data import snapshots as snapshots_module
 
 VALUATION = date(2024, 6, 28)
 CREATED = datetime(2024, 6, 28, 12, 0, tzinfo=UTC)
-SRC = str(Path(__file__).resolve().parents[2] / "src")
+# The directory that holds the ``engine`` package this test process imported. Child
+# processes are pointed at exactly this code, so the test depends neither on the
+# caller's working directory nor on where the test file itself is located.
+ENGINE_FILE = str(Path(engine.__file__).resolve())
+SRC = str(Path(ENGINE_FILE).parent.parent)
 
 
 def make_quote(instrument_id: str = "FRB-2029", **overrides: object) -> MarketQuote:
@@ -238,16 +243,18 @@ def test_fingerprint_matches_documented_algorithm() -> None:
     assert snapshot.content(canonical=True)["schema"] == FINGERPRINT_SCHEMA
 
 
-def test_fingerprint_is_stable_across_processes_and_hash_seeds() -> None:
+def test_fingerprint_is_stable_across_processes_and_hash_seeds(tmp_path: Path) -> None:
     script = (
         "import json, sys\n"
         f"sys.path.insert(0, {SRC!r})\n"
+        "import engine\n"
         "from engine.market_data import parse_snapshot\n"
         "raw = json.loads(sys.stdin.read())\n"
+        "print(engine.__file__)\n"
         "print(parse_snapshot(raw, max_observation_age_days=5).fingerprint)\n"
     )
     payload = json.dumps(make_snapshot().to_dict())
-    results = set()
+    fingerprints = set()
     for seed in ("0", "1", "12345", "random"):
         env = {**os.environ, "PYTHONHASHSEED": seed}
         completed = subprocess.run(
@@ -256,11 +263,15 @@ def test_fingerprint_is_stable_across_processes_and_hash_seeds() -> None:
             capture_output=True,
             text=True,
             env=env,
+            cwd=tmp_path,  # an unrelated working directory: nothing may depend on it
             check=True,
             timeout=60,
         )
-        results.add(completed.stdout.strip())
-    assert results == {make_snapshot().fingerprint}
+        child_engine, fingerprint = completed.stdout.strip().splitlines()
+        # The child ran exactly the code under test, not another installed copy.
+        assert str(Path(child_engine).resolve()) == ENGINE_FILE
+        fingerprints.add(fingerprint)
+    assert fingerprints == {make_snapshot().fingerprint}
 
 
 # --------------------------------------------------------------------------- validation

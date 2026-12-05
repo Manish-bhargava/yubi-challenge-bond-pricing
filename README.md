@@ -2,13 +2,14 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 3 complete (market data).** Implemented so far: the pinned environment, the
-> Decimal precision policy, validated immutable bond and term-sheet models, a term-sheet parser,
-> validated market quotes, reference rates and yield curves, immutable fingerprinted market-data
-> snapshots, and a containerised health check.
+> **Status: Phase 4 implemented (day counts, calendars, coupon schedules), pending review.**
+> Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
+> bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
+> yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
+> business calendars with business-day adjustment, coupon schedule generation, and a
+> containerised health check.
 >
-> **Not implemented yet:** day-count fractions, holiday calendars and business-day
-> adjustment, coupon schedules, cash flows, accrued interest, pricing and discounting, the yield
+> **Not implemented yet:** coupon cash-flow amounts, accrued interest, pricing and discounting, the yield
 > solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
 > sample evaluation data arrives in a later phase.
 
@@ -86,7 +87,11 @@ src/
       curves.py            yield curves (no interpolation or discounting)   [implemented]
       validation.py        checks across a whole snapshot                   [implemented]
       snapshots.py         immutable, fingerprinted MarketDataSnapshot      [implemented]
-    schedules/ cashflows/ pricing/ demand/ batch/                empty, later phases
+    schedules/
+      day_count.py         year fractions (ACT/365F, ACT/360, 30/360 x2, ACT/ACT ICMA) [implemented]
+      calendars.py         explicit business calendars and adjustment       [implemented]
+      generator.py         coupon schedule generation                       [implemented]
+    cashflows/ pricing/ demand/ batch/                           empty, later phases
   cli/main.py              `health` command                                 [implemented]
   application/ api/ frontend/                                              empty, later phases
 tests/unit/
@@ -98,6 +103,9 @@ tests/unit/
   test_market_data_models.py  quotes, rates, tenors, units, timestamps
   test_curves.py           yield-curve validation
   test_snapshots.py        snapshots, fingerprint, round trips, consistency
+  test_day_count.py        day-count fractions (hand-counted known answers + properties)
+  test_calendars.py        calendars and business-day conventions
+  test_schedules.py        schedule generation, stubs, end of month, adjustment, properties
 ```
 
 ### Exceptions (`src/engine/common/exceptions.py`)
@@ -110,6 +118,9 @@ tests/unit/
 | `UnsupportedInstrumentError` | Subclass of the above: the instrument type or feature is recognised but not supported |
 | `MarketDataValidationError` | A quote, rate, curve or snapshot is malformed or inconsistent. `.issues` lists every problem. |
 | `MissingMarketDataError` | A snapshot lookup found nothing. Has `.kind` and `.key`. Missing data is never substituted. |
+| `DayCountError` | Invalid day-count input: reversed dates, wrong types, or missing ACT/ACT ICMA frequency or reference periods. |
+| `CalendarError` | An invalid calendar, or a question about a weekday outside the calendar's declared coverage. |
+| `ScheduleError` | A schedule cannot be generated without guessing (stub or end-of-month rule needed), or the result would be invalid. |
 
 All of them survive `copy.copy`, `copy.deepcopy` and `pickle` with their structured fields
 intact, so later phases can pass them between processes.
@@ -153,7 +164,7 @@ case-sensitive and unknown keys are rejected.
 | `coupon_rate` | fixed-rate only | annual rate as a **decimal fraction**: `"0.075"` = 7.5%. Must be > 0 and ≤ 1. Omit for zero-coupon. |
 | `coupon_frequency` | fixed-rate only | `ANNUAL`, `SEMI_ANNUAL`, `QUARTERLY` or `MONTHLY`. Omit for zero-coupon. |
 | `day_count` | yes | `ACT_365_FIXED`, `ACT_360`, `ACT_ACT_ICMA`, `THIRTY_360_BOND_BASIS` or `THIRTY_E_360` (`ACT_ACT_ICMA` is not allowed for zero-coupon) |
-| `business_day_convention` | yes | `UNADJUSTED`, `FOLLOWING`, `MODIFIED_FOLLOWING` or `PRECEDING` |
+| `business_day_convention` | yes | `UNADJUSTED`, `FOLLOWING`, `MODIFIED_FOLLOWING`, `PRECEDING` or `MODIFIED_PRECEDING` |
 | `calendar` | yes | upper-case identifier, for example `WEEKENDS_ONLY` |
 | `redemption_percent` | no | **percentage number** of principal repaid at maturity: `"100"` = par, `"102.5"` = 102.5%. It is not a fraction, so `"1"` means 1%. Must be > 0, with no upper limit. Defaults to `"100"`. |
 
@@ -178,11 +189,11 @@ Example:
 }
 ```
 
-### What is identifiers only, for now
+### Conventions behind the identifiers
 
-Day-count, business-day and calendar values are validated **identifiers**. The day-count
-fractions, holiday calendars and date adjustments behind them are implemented in a later phase.
-Whether a calendar identifier actually exists is checked then too.
+Day-count, business-day and calendar values in a term sheet are validated identifiers. Their
+calculations live in `src/engine/schedules/` (see below). A calendar identifier is resolved when a
+schedule is generated: the caller supplies the `BusinessCalendar`, and its `calendar_id` must match.
 
 ### Accepted ranges and project assumptions
 
@@ -255,3 +266,97 @@ version and the hash. v2 replaced v1's scientific decimal text (`1E+2`) with pla
   challenge does not define, so none is assumed yet.
 - Source priority for conflicting quotes, the default staleness limit, curve interpolation and
   extrapolation, and tenor-to-date conversion are decided in later phases.
+
+## Day counts, calendars and schedules (`src/engine/schedules/`)
+
+### Day-count conventions (`year_fraction`)
+
+Each fraction is computed exactly with integers (`fractions.Fraction`, no float) and converted
+to `Decimal` once: 34 significant digits, ROUND_HALF_EVEN. `start == end` gives 0; `end < start`
+is rejected. There is no default convention.
+Only `ACT_ACT_ICMA` uses `frequency` and `reference_periods`; every other convention depends on
+the two dates alone and ignores them if they are passed (tested).
+
+| Convention | Formula | Notes |
+|------------|---------|-------|
+| `ACT_365_FIXED` | actual days / 365 | Denominator stays 365 in leap years (a leap year gives 366/365). |
+| `ACT_360` | actual days / 360 | |
+| `THIRTY_360_BOND_BASIS` | [360(Y2-Y1) + 30(M2-M1) + (D2-D1)] / 360 | ISDA 2006 s4.16(f): D1 = 31 becomes 30; D2 = 31 becomes 30 only if D1 is 30 or 31. No February rule. |
+| `THIRTY_E_360` | same formula | ISDA 2006 s4.16(g): any 31 becomes 30. No February rule. |
+| `ACT_ACT_ICMA` | sum of days(part) / (F x days(reference period)) | ICMA Rule 251. Needs the coupon frequency F and explicit reference periods. A long stub is split at reference-period boundaries. No ACT/365 or ACT/366 approximation. |
+
+The two 30/360 variants differ, for example 2008-02-29 to 2008-08-31: Bond Basis 182 days, 30E/360 181.
+
+### Business calendars (`BusinessCalendar`)
+
+A calendar is built entirely from explicit inputs; no country's holidays are built in or downloaded.
+
+- `weekend_days`: required set of `Weekday` values (may be empty, may not be all seven).
+- `holidays`: explicit dates, stored as an immutable set (order and duplicates do not matter).
+- `valid_from` / `valid_until`: the range for which the holiday list is complete. Asking whether a
+  weekday outside this range is a business day raises `CalendarError`; weekends are known everywhere.
+
+| Convention | Rule |
+|------------|------|
+| `UNADJUSTED` | keep the date (needs no calendar coverage) |
+| `FOLLOWING` | first business day on or after |
+| `MODIFIED_FOLLOWING` | following, unless that leaves the month, then preceding |
+| `PRECEDING` | last business day on or before |
+| `MODIFIED_PRECEDING` | preceding, unless that leaves the month, then following |
+
+### Coupon schedules (`generate_schedule(bond, calendar, *, stub=None, end_of_month=None)`)
+
+- Each period has its number, **unadjusted** accrual start and end (the contractual dates, never
+  overwritten), the **adjusted** payment date, a period type (regular or stub), and the reference
+  periods ACT/ACT ICMA needs.
+- Dates are rolled from one anchor (`anchor +/- k x 12/frequency` months), so there is no drift;
+  a day missing from a month becomes its last day (31 Jan + 1 month = 29 Feb 2024).
+- Stubs: `SHORT_INITIAL` / `LONG_INITIAL` roll back from maturity, `SHORT_FINAL` / `LONG_FINAL`
+  roll forward from issue. A long stub merges the remainder into the adjacent regular period.
+- End-of-month: `True` puts every date on a month end when the anchor is a month end; `False`
+  keeps the anchor's day number.
+- **No guessing.** The term sheet does not yet carry a stub rule or an end-of-month flag, so they
+  are arguments. Without `stub`, the dates must form whole regular periods; without
+  `end_of_month`, both settings are tried. If a missing choice would change the schedule,
+  `ScheduleError` names the argument that is needed.
+- Payment dates must strictly increase. If business-day adjustment makes two payments coincide
+  (for example a one-day stub over a weekend), the schedule is rejected rather than merged.
+- Zero-coupon bonds have no coupon periods, only the adjusted redemption date.
+- Coupon amounts, accrued interest and prices are not calculated here.
+
+### Approved rules for Phase 5 (recorded, not implemented yet)
+
+These rules are decided but **not yet implemented**: this phase calculates no coupon amounts and
+no accrued interest. Three different quantities are kept apart:
+
+- **Day-count fraction:** a property of two dates under a convention (`year_fraction` above).
+- **Contractual coupon amount:** what a coupon period pays.
+  - Regular period: `face_value x annual_coupon_rate / coupon_frequency`. It does not change
+    when the period's day-count fraction differs from `1 / coupon_frequency` (for example
+    179/360 under 30/360, or a 182-day half-year under ACT/365F).
+  - Stub period: `face_value x annual_coupon_rate x day_count_fraction(accrual_start, accrual_end)`.
+    Under ACT/ACT ICMA the fraction uses the period's reference periods; it is never
+    approximated by ACT/365.
+- **Accrued interest:** the share of the current period's coupon earned by settlement.
+  - It is measured on the **unadjusted** contractual accrual dates.
+  - Adjusted payment dates do not change the contractual accrual period. Schedules keep both
+    dates for this reason.
+
+### Open schedule decisions and limitations
+
+- **Term-sheet fields for stubs and end-of-month.** The smallest compatible extension would be two
+  optional term-sheet keys, `stub` and `end_of_month`, passed to the generator. Not added yet.
+- **Explicit first and last coupon dates** are not supported unless separately approved; stubs
+  are defined only by direction and length (short or long).
+- **No minimum stub length.** None is introduced: very short stubs are kept, or rejected when
+  adjustment makes two payments coincide. They are never merged silently.
+- **Payment collisions** stay rejected.
+- **Redemption after maturity.** Business-day adjustment can move the redemption payment date
+  after the contractual maturity date (for example under `FOLLOWING`). The accrual period still
+  ends on the contractual maturity date.
+- **Ex-coupon and record dates** are not modelled.
+- **Settlement on a payment date.** Whether the buyer receives a coupon paid on the settlement
+  date needs an explicit settlement convention; none is assumed.
+- **Calendar data** for any real market is not included; calendars must be supplied as input.
+- **Demand elasticity** (a later phase) is a separate concept from duration or convexity
+  (price sensitivity to yield) and will not be derived from them.
