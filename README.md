@@ -2,15 +2,16 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 6 implemented (curve-based pricing), pending review.**
+> **Status: Phase 7 implemented (price elasticity of demand), pending review.**
 > Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
 > bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
 > yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
 > business calendars with business-day adjustment, coupon schedule generation, contractual cash
-> flows (coupons and redemption), accrued interest, curve-based dirty and clean prices, and a
-> containerised health check.
+> flows (coupons and redemption), accrued interest, curve-based dirty and clean prices, price
+> elasticity of demand (arc elasticity, demand models, price scenarios), and a containerised
+> health check.
 >
-> **Not implemented yet:** yield-based pricing, the yield solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
+> **Not implemented yet:** yield-based pricing, the yield solver, batch pricing, the API and the frontend. The end-to-end run on
 > sample evaluation data arrives in a later phase.
 
 ## One command
@@ -99,7 +100,13 @@ src/
       discounting.py       discount factors from snapshot curves            [implemented]
       valuation.py         dirty, accrued and clean prices                  [implemented]
       yield_solver.py                                                       empty, later phase
-    demand/ batch/                                               empty, later phases
+    demand/
+      models.py            observations, provenance labels, classification  [implemented]
+      elasticity.py        midpoint arc elasticity                          [implemented]
+      demand_curve.py      linear and constant-elasticity demand models     [implemented]
+      scenarios.py         price-scenario analysis                          [implemented]
+      linking.py           clean price per 100 from a pricing result        [implemented]
+    batch/                                                       empty, later phase
   cli/main.py              `health` command                                 [implemented]
   application/ api/ frontend/                                              empty, later phases
 tests/unit/
@@ -118,6 +125,9 @@ tests/unit/
   test_accrued_interest.py accrued interest, settlement boundary, properties
   test_discounting.py      discount factors, compounding, interpolation, rejected curves
   test_pricing.py          prices, settlement, market-data errors, invariants
+  test_elasticity.py       arc elasticity, observations, provenance, classification
+  test_demand_curve.py     linear and constant-elasticity models
+  test_demand_scenarios.py price scenarios, link to pricing, module independence
 ```
 
 ### Exceptions (`src/engine/common/exceptions.py`)
@@ -135,6 +145,7 @@ tests/unit/
 | `ScheduleError` | A schedule cannot be generated without guessing (stub or end-of-month rule needed), or the result would be invalid. |
 | `CashFlowError` | Cash flows cannot be built or summed: a schedule made for other terms, an invalid record, or mixed currencies. |
 | `PricingError` | Pricing inputs are invalid: a curve in another currency, an unusable curve (ICMA time axis, nodes at the same curve time, SIMPLE rate with 1 + rt <= 0), or a date before the valuation date. |
+| `DemandError` | Demand inputs are invalid: a non-positive price or quantity, equal prices (elasticity undefined), mixed instruments, price bases or quantity units, a model quantity that is not positive, or invalid scenario changes. |
 | `SettlementError` | A settlement date outside the bond's life or before the valuation date, or one whose coupon entitlement is undefined. |
 
 All of them survive `copy.copy`, `copy.deepcopy` and `pickle` with their structured fields
@@ -505,3 +516,62 @@ x_per_100 = x x 100 / principal                  (dirty, accrued; clean = dirty 
 - No curve built from instruments (bootstrapping); curves are taken from the snapshot as given.
 - Settlement on coupon dates stays unsupported until a coupon-entitlement convention is
   approved, so bonds cannot be priced for settlement on those dates.
+
+## Price elasticity of demand (`src/engine/demand/`)
+
+Price elasticity of demand measures how the **quantity of a bond that investors demand**
+responds to the bond's price: `e = (dQ/Q) / (dP/P)`. It is an economic measure of demand. It
+is not duration or convexity, which measure how the bond's *price* responds to its *yield*.
+The demand package neither computes nor uses those, and pricing does not import it.
+
+The assignment gives no demand data and no demand formula. The engine therefore does not infer
+market demand: every input is supplied by the caller, and every output says where it came from.
+
+### Conventions
+
+- **Price basis:** clean price per 100 face (`PriceBasis.CLEAN_PRICE_PER_100`), stated on every
+  observation and model. Different bases, quantity units or instruments are never combined.
+  `demand_price(bond_price, basis)` takes the clean price per 100 from a pricing result.
+- **Sign:** elasticity keeps its sign. Downward-sloping demand gives a negative value; a positive
+  value is accepted and flagged `upward_sloping`.
+- **Classification** uses the exact absolute value: `|e| > 1` elastic, `|e| = 1` unit elastic,
+  `|e| < 1` inelastic (no tolerance).
+- **Provenance labels:**
+
+  | Label | Meaning |
+  |-------|---------|
+  | `OBSERVED` | supplied market demand observations |
+  | `ASSUMED` | supplied assumptions: synthetic data and every model parameter |
+  | `MODEL_ESTIMATED` | a demand model evaluated at a price |
+  | `SCENARIO` | a model evaluated over hypothetical price changes |
+
+  An observation may only be `OBSERVED` or `ASSUMED`. An arc elasticity is `OBSERVED` only when
+  both of its observations are; otherwise `ASSUMED`. Scenario values are always `SCENARIO`.
+
+### Formulas
+
+| What | Formula |
+|------|---------|
+| Midpoint arc elasticity (`arc_elasticity`) | `((Q2 - Q1)(P1 + P2)) / ((P2 - P1)(Q1 + Q2))`, the same in either point order; equal prices are rejected |
+| Linear demand (`LinearDemand`) | `Q = a - bP`, point elasticity `-bP / Q` |
+| Constant elasticity (`ConstantElasticityDemand`) | `Q = A P^e`, point elasticity `e` at every price |
+| Scenario (`price_scenarios`) | `P_i = P_0 (1 + c_i)`, with `Q(P_i)`, `(Q(P_i) - Q(P_0)) / Q(P_0)` and the point elasticity |
+
+- Prices and observed quantities must be strictly positive.
+- Linear demand allows either sign of `a` and `b`, but `Q` must be strictly positive at every
+  price evaluated. A zero or negative quantity raises `DemandError`; it is never clamped. A
+  scenario run reports every offending price change at once.
+- Constant elasticity needs scale `A > 0`; `e` may be any sign.
+- Model parameters are supplied by the caller and labelled `ASSUMED`. No parameters are
+  estimated from data, and there is no regression.
+- Everything uses the shared 34-digit decimal context; nothing is rounded.
+
+### Demand limitations
+
+- No observed demand data ships with the project; examples and tests use synthetic data
+  labelled `ASSUMED`.
+- No parameter estimation, goodness of fit or confidence measures.
+- Only two models and one price basis. Elasticity is a property of the supplied model or the
+  two supplied points; it says nothing about demand outside them.
+- Arc elasticity combines exactly two observations; it does not order or select points from a
+  larger set.

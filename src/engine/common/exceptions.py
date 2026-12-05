@@ -132,6 +132,12 @@ class PricingError(DomainValidationError):
     _prefix: ClassVar[str] = "invalid pricing input"
 
 
+class DemandError(DomainValidationError):
+    """Demand inputs are invalid, inconsistent, or give an undefined elasticity."""
+
+    _prefix: ClassVar[str] = "invalid demand input"
+
+
 class MissingMarketDataError(BondForgeError, LookupError):
     """Required market data is absent from a snapshot.
 

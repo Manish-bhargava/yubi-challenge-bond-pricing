@@ -20,6 +20,7 @@ from engine.common.exceptions import (
     CalendarError,
     CashFlowError,
     DayCountError,
+    DemandError,
     DomainValidationError,
     MarketDataValidationError,
     MissingMarketDataError,
@@ -223,3 +224,13 @@ def test_phase_6_pricing_error_round_trips(trip: Callable[[BaseException], BaseE
     assert isinstance(restored, DomainValidationError)
     assert restored.issues == error.issues
     assert str(restored) == "invalid pricing input: curve.currency: currencies are never mixed"
+
+
+@round_trip
+def test_phase_7_demand_error_round_trips(trip: Callable[[BaseException], BaseException]) -> None:
+    error = DemandError([ValidationIssue("second.price", "elasticity is undefined")])
+    restored = trip(error)
+    assert type(restored) is DemandError
+    assert isinstance(restored, DomainValidationError)
+    assert restored.issues == error.issues
+    assert str(restored) == "invalid demand input: second.price: elasticity is undefined"
