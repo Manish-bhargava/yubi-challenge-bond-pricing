@@ -18,12 +18,14 @@ from engine.bonds import parse_bond
 from engine.common.exceptions import (
     BondForgeError,
     CalendarError,
+    CashFlowError,
     DayCountError,
     DomainValidationError,
     MarketDataValidationError,
     MissingMarketDataError,
     NumericPolicyError,
     ScheduleError,
+    SettlementError,
     TermSheetValidationError,
     UnsupportedInstrumentError,
     ValidationIssue,
@@ -188,3 +190,25 @@ def test_phase_4_errors_round_trip(
     assert isinstance(restored, ValueError)
     assert restored.issues == error.issues
     assert str(restored) == f"{prefix}: stub: an explicit stub rule is required"
+
+
+@round_trip
+@pytest.mark.parametrize(
+    ("error_type", "prefix"),
+    [
+        (CashFlowError, "invalid cash-flow input"),
+        (SettlementError, "invalid settlement"),
+    ],
+)
+def test_phase_5_errors_round_trip(
+    trip: Callable[[BaseException], BaseException],
+    error_type: type[DomainValidationError],
+    prefix: str,
+) -> None:
+    error = error_type([ValidationIssue("settlement_date", "is before the issue date")])
+    restored = trip(error)
+    assert type(restored) is error_type
+    assert isinstance(restored, DomainValidationError)
+    assert isinstance(restored, ValueError)
+    assert restored.issues == error.issues
+    assert str(restored) == f"{prefix}: settlement_date: is before the issue date"

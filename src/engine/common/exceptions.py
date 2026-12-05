@@ -114,6 +114,18 @@ class ScheduleError(DomainValidationError):
     _prefix: ClassVar[str] = "invalid schedule input"
 
 
+class CashFlowError(DomainValidationError):
+    """Cash flows cannot be generated or aggregated (inconsistent inputs, mixed currencies)."""
+
+    _prefix: ClassVar[str] = "invalid cash-flow input"
+
+
+class SettlementError(DomainValidationError):
+    """A settlement date is invalid, or its treatment needs a policy that is not defined."""
+
+    _prefix: ClassVar[str] = "invalid settlement"
+
+
 class MissingMarketDataError(BondForgeError, LookupError):
     """Required market data is absent from a snapshot.
 

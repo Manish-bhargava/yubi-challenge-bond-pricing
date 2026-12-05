@@ -2,15 +2,14 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 4 implemented (day counts, calendars, coupon schedules), pending review.**
+> **Status: Phase 5 implemented (cash flows and accrued interest), pending review.**
 > Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
 > bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
 > yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
-> business calendars with business-day adjustment, coupon schedule generation, and a
-> containerised health check.
+> business calendars with business-day adjustment, coupon schedule generation, contractual cash
+> flows (coupons and redemption), accrued interest, and a containerised health check.
 >
-> **Not implemented yet:** coupon cash-flow amounts, accrued interest, pricing and discounting, the yield
-> solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
+> **Not implemented yet:** pricing and discounting, the yield solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
 > sample evaluation data arrives in a later phase.
 
 ## One command
@@ -91,7 +90,11 @@ src/
       day_count.py         year fractions (ACT/365F, ACT/360, 30/360 x2, ACT/ACT ICMA) [implemented]
       calendars.py         explicit business calendars and adjustment       [implemented]
       generator.py         coupon schedule generation                       [implemented]
-    cashflows/ pricing/ demand/ batch/                           empty, later phases
+    cashflows/
+      models.py            immutable cash flows and currency-safe totals    [implemented]
+      generator.py         coupon and redemption amounts                    [implemented]
+      accruals.py          accrued interest and the settlement boundary     [implemented]
+    pricing/ demand/ batch/                                      empty, later phases
   cli/main.py              `health` command                                 [implemented]
   application/ api/ frontend/                                              empty, later phases
 tests/unit/
@@ -106,6 +109,8 @@ tests/unit/
   test_day_count.py        day-count fractions (hand-counted known answers + properties)
   test_calendars.py        calendars and business-day conventions
   test_schedules.py        schedule generation, stubs, end of month, adjustment, properties
+  test_cashflows.py        coupons, redemption, generation, model checks, aggregation
+  test_accrued_interest.py accrued interest, settlement boundary, properties
 ```
 
 ### Exceptions (`src/engine/common/exceptions.py`)
@@ -121,6 +126,8 @@ tests/unit/
 | `DayCountError` | Invalid day-count input: reversed dates, wrong types, or missing ACT/ACT ICMA frequency or reference periods. |
 | `CalendarError` | An invalid calendar, or a question about a weekday outside the calendar's declared coverage. |
 | `ScheduleError` | A schedule cannot be generated without guessing (stub or end-of-month rule needed), or the result would be invalid. |
+| `CashFlowError` | Cash flows cannot be built or summed: a schedule made for other terms, an invalid record, or mixed currencies. |
+| `SettlementError` | A settlement date outside the bond's life or before the valuation date, or one whose coupon entitlement is undefined. |
 
 All of them survive `copy.copy`, `copy.deepcopy` and `pickle` with their structured fields
 intact, so later phases can pass them between processes.
@@ -324,25 +331,93 @@ A calendar is built entirely from explicit inputs; no country's holidays are bui
 - Zero-coupon bonds have no coupon periods, only the adjusted redemption date.
 - Coupon amounts, accrued interest and prices are not calculated here.
 
-### Approved rules for Phase 5 (recorded, not implemented yet)
+## Cash flows and accrued interest (`src/engine/cashflows/`)
 
-These rules are decided but **not yet implemented**: this phase calculates no coupon amounts and
-no accrued interest. Three different quantities are kept apart:
+Three quantities are kept apart: the **day-count fraction** (a property of two dates, see
+above), the **contractual coupon amount** (what a period pays) and **accrued interest** (what has
+been earned by settlement).
 
-- **Day-count fraction:** a property of two dates under a convention (`year_fraction` above).
-- **Contractual coupon amount:** what a coupon period pays.
-  - Regular period: `face_value x annual_coupon_rate / coupon_frequency`. It does not change
-    when the period's day-count fraction differs from `1 / coupon_frequency` (for example
-    179/360 under 30/360, or a 182-day half-year under ACT/365F).
-  - Stub period: `face_value x annual_coupon_rate x day_count_fraction(accrual_start, accrual_end)`.
-    Under ACT/ACT ICMA the fraction uses the period's reference periods; it is never
-    approximated by ACT/365.
-- **Accrued interest:** the share of the current period's coupon earned by settlement.
-  - It is measured on the **unadjusted** contractual accrual dates.
-  - Adjusted payment dates do not change the contractual accrual period. Schedules keep both
-    dates for this reason.
+### Cash flows (`generate_cash_flows(bond, schedule)`)
 
-### Open schedule decisions and limitations
+The schedule from `generate_schedule` is passed in, so it is built once and reused.
+
+| Payment | Amount | Dates |
+|---------|--------|-------|
+| Regular coupon | `principal x coupon_rate / frequency` | contractual coupon date and accrual period from the schedule; adjusted payment date |
+| Stub coupon | `principal x coupon_rate x DCF(accrual_start, accrual_end)` | as above |
+| Redemption | `principal x redemption_percent / 100` | contractual maturity; adjusted redemption payment date |
+
+- A regular coupon does not change when its day-count fraction differs from `1/frequency`
+  (a 30/360 Bond Basis half-year of 179 days still pays exactly half the annual coupon).
+- A stub uses the bond's day count. Under ACT/ACT ICMA the fraction uses the schedule's
+  reference periods, so a long stub adds up its notional periods.
+- Zero-coupon bonds have the redemption only; no zero-valued coupons are created.
+- Each `CashFlow` keeps its contractual date (and, for coupons, the unadjusted accrual period)
+  next to its adjusted `payment_date`, plus bond id, currency, sequence, coupon rate, day count and
+  period number/type. Flows are ordered by payment date, then coupon before redemption. The final
+  coupon and the redemption may share a payment date as two separate records.
+- A schedule generated for other terms (bond id, dates, frequency, business-day convention or
+  calendar) is rejected.
+
+### Accrued interest (`accrued_interest(bond, schedule, settlement_date, *, valuation_date=None)`)
+
+```
+accrued = principal x coupon_rate x DCF(accrual_start, settlement_date)
+```
+
+- `accrual_start` is the **unadjusted** start of the contractual period containing the
+  settlement date. Adjusted payment dates never move it.
+- The same formula is used for regular and stub periods. Under ACT/ACT ICMA (with reference
+  periods) a regular period accrues `coupon x elapsed days / period days`. Under the other
+  conventions accrual follows the day count, so just before a coupon date it can differ slightly
+  from the fixed coupon (for example 178/360 against 1/2 in a 179-day Bond Basis half-year).
+- Zero-coupon bonds report zero accrued interest. **This is a current limitation, not a general
+  convention:** the engine has no accretion model (for example original-issue-discount
+  accretion), so it neither accretes nor invents one.
+- The returned `AccruedInterest` is validated when built: a coupon-bond result needs every period
+  field and a settlement date inside its accrual period; a zero-coupon result has no period
+  fields and zero amounts; amount and year fraction are both zero or both positive.
+
+Settlement rules:
+
+- It must satisfy `issue_date <= settlement_date < maturity_date`, and not be before
+  `valuation_date` if one is given. Settlement on the issue date accrues zero.
+- **Policy boundary.** There is no coupon-entitlement convention yet (no ex-coupon or record
+  dates, and no rule for settling on a payment date). When settlement falls on or between a
+  coupon's contractual date and its adjusted payment date (both included), the engine raises
+  `SettlementError` instead of deciding who receives the coupon. This includes settling on any
+  coupon date. The interval does not depend on which date comes first:
+
+  | Business-day convention | Example coupon date | Payment | Rejected settlement dates |
+  |-------------------------|---------------------|---------|---------------------------|
+  | `UNADJUSTED` | Sat 2024-06-15 | 2024-06-15 | 2024-06-15 |
+  | `FOLLOWING` / `MODIFIED_FOLLOWING` | Sat 2024-06-15 | Mon 2024-06-17 | 2024-06-15 to 2024-06-17 |
+  | `PRECEDING` / `MODIFIED_PRECEDING` | Sat 2024-06-15 | Fri 2024-06-14 | 2024-06-14 to 2024-06-15 |
+  | `MODIFIED_FOLLOWING` at month end | Sat 2024-08-31 | Fri 2024-08-30 | 2024-08-30 to 2024-08-31 |
+  | `MODIFIED_PRECEDING` at month start | Sat 2024-06-01 | Mon 2024-06-03 | 2024-06-01 to 2024-06-03 |
+
+  Outside these dates the contractual period applies. At maturity the two rules combine:
+  settlement on or after contractual maturity is always rejected, including the days before a
+  redemption paid later; and a redemption paid before maturity rejects settlement from its
+  payment date onward.
+
+### Precision and totals
+
+- Amounts are positive `Decimal` values at 34 significant digits, computed with one division.
+  They are **not** rounded to currency units: no such rule is defined, so rounding is left to
+  presentation (`round_for_output`, which requires explicit places and mode).
+- A result outside the decimal range raises `NumericPolicyError`; nothing is clamped.
+- `Decimal` keeps the exponent produced by the arithmetic, so equal values can print differently
+  (a coupon of `3.50`, a redemption of `100`). They are equal and hash equally. Anything that
+  serialises, compares as text or fingerprints these amounts must use one canonical form. The
+  snapshot code already has one (`canonical_decimal`: normalised, plain notation). Calculations
+  never change precision to tidy the display.
+- `aggregate(flows)` gives coupon, redemption and total amounts; `amounts_by_payment_date(flows)`
+  sums per date without merging records. Flows from several bonds may be summed if they share a
+  currency; different currencies are rejected (there is no conversion). An empty collection gives
+  zero totals and no currency.
+
+### Open decisions and limitations
 
 - **Term-sheet fields for stubs and end-of-month.** The smallest compatible extension would be two
   optional term-sheet keys, `stub` and `end_of_month`, passed to the generator. Not added yet.
@@ -355,8 +430,9 @@ no accrued interest. Three different quantities are kept apart:
   after the contractual maturity date (for example under `FOLLOWING`). The accrual period still
   ends on the contractual maturity date.
 - **Ex-coupon and record dates** are not modelled.
-- **Settlement on a payment date.** Whether the buyer receives a coupon paid on the settlement
-  date needs an explicit settlement convention; none is assumed.
+- **Coupon entitlement around payment dates.** No settlement convention decides whether the
+  buyer receives a coupon when settlement falls on or between its contractual date and its
+  payment date, so accrued interest raises `SettlementError` there (see below).
 - **Calendar data** for any real market is not included; calendars must be supplied as input.
 - **Demand elasticity** (a later phase) is a separate concept from duration or convexity
   (price sensitivity to yield) and will not be derived from them.
