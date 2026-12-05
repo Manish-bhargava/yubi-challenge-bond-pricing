@@ -2,7 +2,7 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 9 implemented (end-to-end CLI and evaluation pipeline), pending review.**
+> **Status: Phase 10 implemented (optional HTTP API over the evaluation pipeline), pending review.**
 > Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
 > bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
 > yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
@@ -10,9 +10,10 @@ Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engi
 > flows (coupons and redemption), accrued interest, curve-based dirty and clean prices, price
 > elasticity of demand (arc elasticity, demand models, price scenarios), batch pricing with
 > measured benchmarks, and an end-to-end CLI (`validate`, `evaluate`, `health`) that runs the
-> whole pipeline on a versioned JSON input and writes a versioned JSON result.
+> whole pipeline on a versioned JSON input and writes a versioned JSON result, plus an optional
+> FastAPI HTTP API that returns the same documents byte for byte.
 >
-> **Not implemented yet:** yield-based pricing, the yield solver, the API and the frontend.
+> **Not implemented yet:** yield-based pricing, the yield solver, the frontend and CI.
 
 ## One command
 
@@ -56,6 +57,7 @@ make test         # pytest
 make check        # lock-check + ruff lint + ruff format check + mypy --strict + pytest
 make health       # run the health check locally without Docker
 make evaluate     # evaluate the synthetic sample locally without Docker (JSON on stdout)
+make api          # serve the optional HTTP API on 127.0.0.1:8000 (no Docker)
 make bench        # benchmark batch pricing, write benchmarks/results.json (several minutes)
 make bench-check  # wall-clock check that batch pricing is at least 2x the reference
 make help         # list every target
@@ -71,6 +73,7 @@ make help         # list every target
 | `check` | All of the above |
 | `health` | Local health check |
 | `evaluate` | Local `evaluate` of `data/sample/evaluation.json` |
+| `api` / `docker-api` | Serve the optional HTTP API locally / from the image (port 8000) |
 | `bench` | Batch-pricing benchmark: reference vs optimised, parity, latency, memory |
 | `bench-check` | Timing check (`pytest -m performance`); machine-dependent, so not part of `check` |
 | `docker-build` / `docker-run` | Build the image / evaluate the sample inside it |
@@ -83,7 +86,9 @@ make help         # list every target
   Docker installs with `uv sync --frozen`, which fails instead of re-resolving.
 - The project runs from `src/` through an explicit import path (no build backend), so every
   installed package is covered by the lockfile.
-- There are **no third-party runtime dependencies** yet. The dev tools are pytest, hypothesis, ruff and mypy.
+- The engine, application layer and CLI use only the standard library. The only runtime
+  dependencies are `fastapi`, `pydantic` and `uvicorn`, for the optional HTTP API. The dev tools
+  are pytest, hypothesis, ruff, mypy and httpx2 (FastAPI's test client).
 
 ## Evaluation CLI (`validate`, `evaluate`)
 
@@ -248,6 +253,52 @@ Demand elasticity is not duration or convexity; neither is computed.
   git diff tests/regression/expected/sample_evaluation.json
   ```
 
+## HTTP API (optional)
+
+A thin FastAPI layer over the same use case as the CLI (`src/application/workflow.py`). It is
+not part of `make run` and is never needed to evaluate the engine.
+
+```bash
+make api          # local:  http://127.0.0.1:8000   (docs at /docs, schema at /openapi.json)
+make docker-api   # image:  http://127.0.0.1:8000
+curl -s -X POST -H 'Content-Type: application/json' --data-binary @data/sample/evaluation.json \
+     'http://127.0.0.1:8000/api/v1/evaluate?cash_flows=false'
+```
+
+| Route | Same as | Query parameters |
+|---|---|---|
+| `GET /health` | `health` | none |
+| `POST /api/v1/validate` | `validate` | `bond` (repeatable) |
+| `POST /api/v1/evaluate` | `evaluate` | `bond` (repeatable), `cash_flows=true\|false` |
+
+- **The response body equals the CLI's stdout byte for byte** for the same input and options
+  (tested on the sample, the failures sample and generated inputs).
+- **The request body is read as raw bytes** and decoded by the CLI's strict reader, never by
+  FastAPI or Pydantic, so decimals stay strings and JSON floats, NaN and duplicate keys are
+  rejected. Unknown or repeated query parameters and values other than `true`/`false` are
+  rejected too.
+
+| Status | When | Body |
+|---:|---|---|
+| 200 | the run completed: `ok`, `partial`, `valid` or `invalid_items` (CLI exit 0 or 1) | the result document |
+| 400 | the input document is unusable (CLI exit 3) | the `invalid_input` document |
+| 413 | body over 10 MiB (checked while streaming, with or without `Content-Length`) | error document |
+| 415 | content type is not `application/json` | error document |
+| 422 | bad query parameter, including a `bond` not in the input (CLI exit 2) | error document |
+| 404 / 405 | unknown route / method | error document |
+| 500 | internal error (CLI exit 4); the traceback is logged, never returned | error document |
+| 503 | `/health` only: a self-check failed (CLI `health` exit 1) | the health report |
+
+- An error document is `{"schema_version": "bondforge-error/1", "status": "error",
+  "errors": [{"field", "message"}]}`.
+- **`X-Request-ID`** is on every response: a supplied value matching `[A-Za-z0-9._-]{1,64}` is
+  echoed, otherwise a UUID4 is generated. It is never written into a body. Each request logs one
+  line (`bondforge.api` logger, stderr) with the id, method, path, status and duration; bodies
+  are never logged.
+- **Limits:** no authentication (a local evaluation service; `make api` binds to 127.0.0.1).
+  Pricing runs in a worker thread so `/health` stays responsive, but it is CPU-bound Python, so
+  parallel requests do not make pricing faster.
+
 ## Architecture (current)
 
 ```
@@ -294,8 +345,13 @@ src/
     pricing_service.py     price_batch, then demand; outcomes in input order
     result_json.py         versioned, deterministic JSON result documents
     errors.py              whole-document input error
+    workflow.py            validate / evaluate use case shared by the CLI and the API
+    health.py              health report shared by the CLI and the API
   cli/main.py              `health`, `validate`, `evaluate`; exit codes      [implemented]
-  api/ frontend/                                                           empty, later phases
+  api/                     optional FastAPI layer (thin adapter, no formulas) [implemented]
+    main.py                routes, request ids, limits, status codes, error documents
+    schemas.py             Pydantic models documenting the responses (OpenAPI)
+  frontend/                                                                empty, later phase
 data/sample/
   evaluation.json          synthetic sample used by `make run`
   with_failures.json       synthetic sample with one designed failure per stage (tests)
@@ -323,6 +379,8 @@ tests/unit/
   test_demand_parsing.py   demand input parsing
   test_evaluation_schema.py  strict JSON, whole-document errors, item stages, --bond selection
   test_result_json.py      Decimal text, provenance, demand independence, determinism
+tests/api/
+  test_api.py              byte parity with the CLI, strict input, status codes, request ids
 tests/integration/
   test_cli.py              exit codes, JSON-only stdout, --output, --bond, hash-seed determinism
   test_sample_evaluation.py  sample verified against Phase 2-8 APIs and hand calculations

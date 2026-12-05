@@ -15,8 +15,10 @@ def test_health_report_passes_all_self_checks() -> None:
     assert report["status"] == "ok"
     assert all(report["self_checks"].values())  # type: ignore[attr-defined]
     assert report["python_version"].startswith("3.12.")  # type: ignore[attr-defined]
-    assert report["phase"] == 9
-    assert report["pricing_pipeline"] == "available: the validate and evaluate commands"
+    assert report["phase"] == 10
+    assert report["pricing_pipeline"] == (
+        "available: the validate and evaluate commands and the HTTP API"
+    )
     assert set(report["self_checks"]) == {  # type: ignore[call-overload]
         "decimal_sum_exact",
         "float_input_rejected",
@@ -52,15 +54,15 @@ def test_a_failing_self_check_makes_health_fail_with_exit_1(
     import contextlib
     import decimal
 
-    import cli.main as cli
+    import application.health as health
 
     @contextlib.contextmanager
     def untrapped() -> Iterator[decimal.Context]:
         with decimal.localcontext(decimal.Context(traps=[])) as context:
             yield context
 
-    monkeypatch.setattr(cli, "to_decimal", lambda value: value)  # floats would get through
-    monkeypatch.setattr(cli, "financial_context", untrapped)  # division by zero not trapped
+    monkeypatch.setattr(health, "to_decimal", lambda value: value)  # floats would get through
+    monkeypatch.setattr(health, "financial_context", untrapped)  # division by zero not trapped
     report = build_health_report()
     assert report["status"] == "failed"
     assert report["self_checks"] == {

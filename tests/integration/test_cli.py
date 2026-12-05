@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-import cli.main as cli
+import application.workflow as workflow
 from cli.main import main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,7 +116,7 @@ def test_internal_errors_give_exit_4_and_no_json(
     def broken(document: object) -> object:
         raise ZeroDivisionError("a bug")
 
-    monkeypatch.setattr(cli, "evaluate", broken)
+    monkeypatch.setattr(workflow, "evaluate", broken)
     code, out, err = run(capsys, "evaluate", str(SAMPLE))
     assert (code, out) == (4, "")
     assert "ZeroDivisionError: a bug" in err

@@ -6,13 +6,18 @@ readme = "README.md"
 # Python 3.12 is the agreed runtime. The upper bound stops the lockfile and the
 # Docker image from silently drifting to a different minor version.
 requires-python = ">=3.12,<3.13"
-# Phase 1 needs no third-party runtime packages: the precision policy uses only
-# the standard-library `decimal` module. Runtime dependencies are added, with
-# exact pins, only in the phase that needs them.
-dependencies = []
+# The engine, the application layer and the CLI use only the standard library.
+# The runtime packages below serve only the optional HTTP API (src/api, Phase 10).
+# Every dependency is pinned exactly here and locked with hashes in uv.lock.
+dependencies = [
+    "fastapi==0.165.2",
+    "pydantic==2.14.4",
+    "uvicorn==0.55.0",
+]
 
 [dependency-groups]
 dev = [
+    "httpx2==2.18.0",
     "hypothesis==6.170.27",
     "mypy==2.4.1",
     "pytest==9.2.0",
@@ -42,7 +47,7 @@ xfail_strict = true
 python_version = "3.12"
 strict = true
 mypy_path = "src:tests/performance"
-files = ["src/engine", "src/application", "src/cli", "tests", "scripts"]
+files = ["src/engine", "src/application", "src/api", "src/cli", "tests", "scripts"]
 explicit_package_bases = true
 
 [tool.ruff]

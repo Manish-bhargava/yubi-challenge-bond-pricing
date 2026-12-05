@@ -14,37 +14,21 @@ are documented in ``application.result_json`` and ``application.evaluation_schem
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
-import platform
 import sys
 import tempfile
 import traceback
-from collections.abc import Callable, Sequence
-from decimal import Decimal
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from application.errors import EvaluationInputError
-from application.evaluation_schema import (
-    EvaluationInput,
-    parse_document,
-    read_document,
-    select_bonds,
-)
-from application.pricing_service import evaluate
-from application.result_json import (
-    Json,
-    dumps,
-    evaluation_document,
-    invalid_input_document,
-    validation_document,
-)
-from engine.common.exceptions import NumericPolicyError, ValidationIssue
-from engine.common.precision import financial_context, policy_summary, to_decimal
+from application.evaluation_schema import EvaluationInput
+from application.health import PHASE, SELF_CHECKS, build_health_report
+from application.result_json import Json, dumps
+from application.workflow import Outcome, run, unreadable_input
 
-PHASE = 9
+__all__ = ["PHASE", "SELF_CHECKS", "build_health_report", "main"]
 
 EXIT_OK: Final = 0
 EXIT_ITEM_FAILURES: Final = 1
@@ -62,51 +46,6 @@ exit codes:
      whole); a JSON document with status "invalid_input" is still written
   4  internal error (a bug, not an input problem): traceback on stderr, no JSON
 """
-
-
-# --------------------------------------------------------------------------- health
-
-
-def _check_exact_decimal_sum() -> bool:
-    with financial_context():
-        return to_decimal("0.1") + to_decimal("0.2") == Decimal("0.3")
-
-
-def _check_float_rejected() -> bool:
-    try:
-        to_decimal(0.1)
-    except NumericPolicyError:
-        return True
-    return False
-
-
-def _check_division_by_zero_trapped() -> bool:
-    try:
-        with financial_context():
-            _ = Decimal(1) / Decimal(0)
-    except NumericPolicyError:
-        return True
-    return False
-
-
-SELF_CHECKS: dict[str, Callable[[], bool]] = {
-    "decimal_sum_exact": _check_exact_decimal_sum,
-    "float_input_rejected": _check_float_rejected,
-    "division_by_zero_trapped": _check_division_by_zero_trapped,
-}
-
-
-def build_health_report() -> dict[str, object]:
-    checks = {name: check() for name, check in SELF_CHECKS.items()}
-    return {
-        "service": "bondforge",
-        "phase": PHASE,
-        "status": "ok" if all(checks.values()) else "failed",
-        "python_version": platform.python_version(),
-        "decimal_policy": policy_summary(),
-        "self_checks": checks,
-        "pricing_pipeline": "available: the validate and evaluate commands",
-    }
 
 
 # --------------------------------------------------------------------------- commands
@@ -128,52 +67,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_INTERNAL_ERROR
 
 
+_EXIT_CODES: Final = {
+    Outcome.OK: EXIT_OK,
+    Outcome.ITEM_FAILURES: EXIT_ITEM_FAILURES,
+    Outcome.INVALID_INPUT: EXIT_INVALID_INPUT,
+    Outcome.UNKNOWN_BONDS: EXIT_USAGE,
+}
+
+
 def _run(args: argparse.Namespace) -> int:
     command: str = args.command
-    bonds = None if not getattr(args, "bond", None) else sorted(set(args.bond))
     try:
         data = Path(args.input).read_bytes()
     except OSError as error:
         _say(f"bondforge: cannot read {args.input}: {error.strerror or error}")
-        issue = ValidationIssue(
-            "input", f"cannot be read: {error.strerror or type(error).__name__}"
-        )
-        return _emit(
-            args, invalid_input_document(command, (issue,), input_sha256=None), EXIT_INVALID_INPUT
-        )
-    digest = hashlib.sha256(data).hexdigest()
-    try:
-        document = parse_document(read_document(data))
-    except EvaluationInputError as error:
+        reason = error.strerror or type(error).__name__
+        return _emit(args, unreadable_input(command, reason), EXIT_INVALID_INPUT)
+    result = run(
+        command,
+        data,
+        bonds=getattr(args, "bond", None),
+        include_cash_flows=not getattr(args, "no_cash_flows", False),
+    )
+    code = _EXIT_CODES[result.outcome]
+    if result.outcome is Outcome.UNKNOWN_BONDS:
+        _say(f"bondforge: --bond names bonds not in the input: {result.unknown_bonds}")
+        return code
+    assert result.document is not None
+    if result.outcome is Outcome.INVALID_INPUT:
         _say(f"bondforge: {args.input} is not a usable evaluation input:")
-        for issue in error.issues:
+        for issue in result.issues:
             _say(f"  {issue.field}: {issue.message}")
-        return _emit(
-            args,
-            invalid_input_document(command, error.issues, input_sha256=digest),
-            EXIT_INVALID_INPUT,
-        )
-    if bonds is not None:
-        try:
-            document = select_bonds(document, bonds)
-        except KeyError as error:
-            _say(f"bondforge: --bond names bonds not in the input: {error.args[0]}")
-            return EXIT_USAGE
-    if command == "validate":
-        result = validation_document(document, input_sha256=digest, bonds=bonds)
-        code = EXIT_OK if result["status"] == "valid" else EXIT_ITEM_FAILURES
-    else:
-        evaluation = evaluate(document)
-        result = evaluation_document(
-            evaluation,
-            input_sha256=digest,
-            bonds=bonds,
-            include_cash_flows=not args.no_cash_flows,
-        )
-        code = EXIT_OK if result["status"] == "ok" else EXIT_ITEM_FAILURES
-    if not args.quiet:
-        _summarise(result, document)
-    return _emit(args, result, code)
+    elif not args.quiet:
+        assert result.parsed is not None
+        _summarise(result.document, result.parsed)
+    return _emit(args, result.document, code)
 
 
 def _emit(args: argparse.Namespace, result: Json, code: int) -> int:

@@ -34,7 +34,13 @@ def load_generator() -> ModuleType:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    saved = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        # The script puts the repository's src/ first on sys.path for standalone use.
+        # Undo that, so later imports in this session still load the code under test.
+        sys.path[:] = saved
     return module
 
 
