@@ -2,14 +2,15 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 5 implemented (cash flows and accrued interest), pending review.**
+> **Status: Phase 6 implemented (curve-based pricing), pending review.**
 > Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
 > bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
 > yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
 > business calendars with business-day adjustment, coupon schedule generation, contractual cash
-> flows (coupons and redemption), accrued interest, and a containerised health check.
+> flows (coupons and redemption), accrued interest, curve-based dirty and clean prices, and a
+> containerised health check.
 >
-> **Not implemented yet:** pricing and discounting, the yield solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
+> **Not implemented yet:** yield-based pricing, the yield solver, demand elasticity, batch pricing, the API and the frontend. The end-to-end run on
 > sample evaluation data arrives in a later phase.
 
 ## One command
@@ -94,7 +95,11 @@ src/
       models.py            immutable cash flows and currency-safe totals    [implemented]
       generator.py         coupon and redemption amounts                    [implemented]
       accruals.py          accrued interest and the settlement boundary     [implemented]
-    pricing/ demand/ batch/                                      empty, later phases
+    pricing/
+      discounting.py       discount factors from snapshot curves            [implemented]
+      valuation.py         dirty, accrued and clean prices                  [implemented]
+      yield_solver.py                                                       empty, later phase
+    demand/ batch/                                               empty, later phases
   cli/main.py              `health` command                                 [implemented]
   application/ api/ frontend/                                              empty, later phases
 tests/unit/
@@ -111,6 +116,8 @@ tests/unit/
   test_schedules.py        schedule generation, stubs, end of month, adjustment, properties
   test_cashflows.py        coupons, redemption, generation, model checks, aggregation
   test_accrued_interest.py accrued interest, settlement boundary, properties
+  test_discounting.py      discount factors, compounding, interpolation, rejected curves
+  test_pricing.py          prices, settlement, market-data errors, invariants
 ```
 
 ### Exceptions (`src/engine/common/exceptions.py`)
@@ -127,6 +134,7 @@ tests/unit/
 | `CalendarError` | An invalid calendar, or a question about a weekday outside the calendar's declared coverage. |
 | `ScheduleError` | A schedule cannot be generated without guessing (stub or end-of-month rule needed), or the result would be invalid. |
 | `CashFlowError` | Cash flows cannot be built or summed: a schedule made for other terms, an invalid record, or mixed currencies. |
+| `PricingError` | Pricing inputs are invalid: a curve in another currency, an unusable curve (ICMA time axis, nodes at the same curve time, SIMPLE rate with 1 + rt <= 0), or a date before the valuation date. |
 | `SettlementError` | A settlement date outside the bond's life or before the valuation date, or one whose coupon entitlement is undefined. |
 
 All of them survive `copy.copy`, `copy.deepcopy` and `pickle` with their structured fields
@@ -436,3 +444,64 @@ Settlement rules:
 - **Calendar data** for any real market is not included; calendars must be supplied as input.
 - **Demand elasticity** (a later phase) is a separate concept from duration or convexity
   (price sensitivity to yield) and will not be derived from them.
+
+## Pricing (`src/engine/pricing/`)
+
+`price_bond(bond, schedule, snapshot, *, curve_id, settlement_date)` prices a bond from a curve
+in a market-data snapshot. Only curve-based pricing exists; pricing from a yield is not
+implemented.
+
+### Discount factors (`DiscountCurve.from_yield_curve(curve)`)
+
+- **Time** is the curve's own day-count year fraction from its valuation date. ACT/ACT ICMA is
+  rejected as a curve time measure (it needs coupon reference periods).
+- **Zero-rate nodes** become discount factors by their declared compounding. The rate is first
+  converted exactly from its unit (decimal fraction, percent or basis points):
+
+  | Compounding | Discount factor |
+  |-------------|-----------------|
+  | `SIMPLE` | `1 / (1 + r t)` (rejected if `1 + r t <= 0`) |
+  | `ANNUAL`, `SEMI_ANNUAL`, `QUARTERLY`, `MONTHLY` | `(1 + r/m)^(-m t)`, m = 1, 2, 4, 12 |
+  | `CONTINUOUS` | `exp(-r t)` |
+
+  Discount-factor nodes are used as given; values above 1 (negative rates) are allowed.
+- **Interpolation is log-linear on discount factors:** `ln DF` is linear in time between nodes
+  (a constant forward rate per segment), starting from `DF = 1` on the valuation date. On a node
+  date the node's own value is returned.
+- **No extrapolation:** a payment after the last node raises `MissingMarketDataError`. Curves
+  whose nodes do not increase in curve time (possible under 30/360) are rejected.
+
+### Prices
+
+```
+DF_i     = DF(payment_i) / DF(settlement)        for every flow paid after settlement
+PV_i     = amount_i x DF_i
+dirty    = sum(PV_i)
+clean    = dirty - accrued                       (accrued interest from Phase 5)
+x_per_100 = x x 100 / principal                  (dirty, accrued; clean = dirty - accrued per 100)
+```
+
+- The dirty price is the amount paid on the settlement date: values are moved from the curve's
+  valuation date to settlement. When settlement is the valuation date, `DF(settlement) = 1`.
+- Settlement follows every Phase 5 rule unchanged: on or after issue, before maturity, not
+  before the snapshot valuation date, and not on or between a coupon's contractual and payment
+  dates. Each flow is discounted at its **adjusted** payment date.
+- The curve is named explicitly and must be in the bond's currency.
+- `DiscountCurve` and `CashFlowValuation` validate direct construction too (positive and
+  increasing node times, `ln` consistent with each node, `PV = amount x DF`).
+- `BondPrice` holds both units, the settlement discount factor, the value of each future cash
+  flow and the snapshot id and fingerprint used. It checks on construction that the present
+  values add up to the dirty price and that `clean = dirty - accrued` in both units.
+- Zero-coupon bonds: the dirty price is the discounted redemption; clean equals dirty because
+  accrued interest is zero (the current no-accretion limitation, see above).
+- Nothing is rounded to currency units. `ln`, `exp` and fractional powers use the shared
+  34-digit context and are deterministic; a value outside the decimal range raises
+  `NumericPolicyError`.
+
+### Pricing limitations
+
+- No yield-based pricing, yield solver, duration or convexity.
+- No interpolation choice other than log-linear on discount factors, and no extrapolation.
+- No curve built from instruments (bootstrapping); curves are taken from the snapshot as given.
+- Settlement on coupon dates stays unsupported until a coupon-entitlement convention is
+  approved, so bonds cannot be priced for settlement on those dates.

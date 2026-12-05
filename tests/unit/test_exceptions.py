@@ -24,6 +24,7 @@ from engine.common.exceptions import (
     MarketDataValidationError,
     MissingMarketDataError,
     NumericPolicyError,
+    PricingError,
     ScheduleError,
     SettlementError,
     TermSheetValidationError,
@@ -212,3 +213,13 @@ def test_phase_5_errors_round_trip(
     assert isinstance(restored, ValueError)
     assert restored.issues == error.issues
     assert str(restored) == f"{prefix}: settlement_date: is before the issue date"
+
+
+@round_trip
+def test_phase_6_pricing_error_round_trips(trip: Callable[[BaseException], BaseException]) -> None:
+    error = PricingError([ValidationIssue("curve.currency", "currencies are never mixed")])
+    restored = trip(error)
+    assert type(restored) is PricingError
+    assert isinstance(restored, DomainValidationError)
+    assert restored.issues == error.issues
+    assert str(restored) == "invalid pricing input: curve.currency: currencies are never mixed"

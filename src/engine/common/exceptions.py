@@ -126,6 +126,12 @@ class SettlementError(DomainValidationError):
     _prefix: ClassVar[str] = "invalid settlement"
 
 
+class PricingError(DomainValidationError):
+    """Pricing inputs are invalid or need a convention the engine does not support."""
+
+    _prefix: ClassVar[str] = "invalid pricing input"
+
+
 class MissingMarketDataError(BondForgeError, LookupError):
     """Required market data is absent from a snapshot.
 
