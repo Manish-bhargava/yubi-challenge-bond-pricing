@@ -6,6 +6,5 @@
 !README.md
 !src/
 !data/sample/
-src/frontend/
 **/__pycache__/
 **/*.py[cod]
