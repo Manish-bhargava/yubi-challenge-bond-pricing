@@ -1,0 +1,221 @@
+{
+  "schema_version": "bondforge-evaluation/1",
+  "description": "SYNTHETIC sample data for demonstrating BondForge. Curves, calendars, bonds and demand inputs are invented for illustration; they are not real market data, real holidays or real securities. Demand inputs are labelled ASSUMED.",
+  "market_data": {
+    "max_observation_age_days": 5,
+    "snapshot": {
+      "snapshot_id": "SYNTH-2024-01-15",
+      "valuation_date": "2024-01-15",
+      "created_at": "2024-01-15T18:00:00Z",
+      "curves": [
+        {
+          "curve_id": "INR-DF-SYNTH",
+          "currency": "INR",
+          "valuation_date": "2024-01-15",
+          "value_type": "DISCOUNT_FACTOR",
+          "day_count": "ACT_365_FIXED",
+          "source": "SYNTHETIC",
+          "nodes": [
+            {"maturity": "2025-01-15", "value": "0.935"},
+            {"maturity": "2026-01-15", "value": "0.874"},
+            {"maturity": "2027-01-15", "value": "0.816"},
+            {"maturity": "2029-01-15", "value": "0.712"},
+            {"maturity": "2031-01-15", "value": "0.621"},
+            {"maturity": "2034-01-15", "value": "0.507"},
+            {"maturity": "2039-01-15", "value": "0.36"},
+            {"maturity": "2044-01-15", "value": "0.256"},
+            {"maturity": "2054-01-15", "value": "0.13"}
+          ]
+        },
+        {
+          "curve_id": "INR-ZERO-SYNTH",
+          "currency": "INR",
+          "valuation_date": "2024-01-15",
+          "value_type": "ZERO_RATE",
+          "day_count": "ACT_365_FIXED",
+          "unit": "PERCENT",
+          "compounding": "SEMI_ANNUAL",
+          "source": "SYNTHETIC",
+          "nodes": [
+            {"maturity": "2024-04-15", "value": "6.80"},
+            {"maturity": "2024-07-15", "value": "6.85"},
+            {"maturity": "2025-01-15", "value": "6.90"},
+            {"maturity": "2026-01-15", "value": "7.00"},
+            {"maturity": "2029-01-15", "value": "7.10"},
+            {"maturity": "2034-01-15", "value": "7.20"},
+            {"maturity": "2044-01-15", "value": "7.30"},
+            {"maturity": "2054-01-15", "value": "7.35"}
+          ]
+        }
+      ]
+    }
+  },
+  "calendars": [
+    {
+      "calendar_id": "WEEKENDS_ONLY",
+      "weekend_days": ["SATURDAY", "SUNDAY"],
+      "holidays": [],
+      "valid_from": "2000-01-01",
+      "valid_until": "2100-12-31"
+    },
+    {
+      "calendar_id": "SYNTH_HOLIDAYS",
+      "weekend_days": ["SATURDAY", "SUNDAY"],
+      "holidays": ["2024-04-24", "2026-10-26", "2029-04-24", "2031-10-24"],
+      "valid_from": "2023-01-01",
+      "valid_until": "2035-12-31"
+    }
+  ],
+  "items": [
+    {
+      "term_sheet": {
+        "bond_id": "SYN-ZC-2026",
+        "instrument_type": "ZERO_COUPON",
+        "currency": "INR",
+        "principal": "1000000",
+        "issue_date": "2024-01-15",
+        "maturity_date": "2026-01-15",
+        "day_count": "ACT_365_FIXED",
+        "business_day_convention": "UNADJUSTED",
+        "calendar": "WEEKENDS_ONLY"
+      },
+      "pricing": {"curve_id": "INR-DF-SYNTH", "settlement_date": "2024-01-15"},
+      "demand": {
+        "price_basis": "CLEAN_PRICE_PER_100",
+        "quantity_unit": "FACE_AMOUNT",
+        "observations": [
+          {"price": "86.50", "quantity": "26000000", "observation_date": "2024-01-10", "source": "SYNTHETIC", "provenance": "ASSUMED"},
+          {"price": "87.50", "quantity": "24500000", "observation_date": "2024-01-11", "source": "SYNTHETIC", "provenance": "ASSUMED"},
+          {"price": "88.25", "quantity": "23800000", "observation_date": "2024-01-12", "source": "SYNTHETIC", "provenance": "ASSUMED"}
+        ],
+        "model": {"type": "LINEAR", "intercept": "60000000", "slope": "400000"},
+        "scenarios": {"price_changes": ["-0.02", "-0.01", "0.01", "0.02"]}
+      }
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-FX-2027-ANN",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "500000",
+        "issue_date": "2024-01-15",
+        "maturity_date": "2027-01-15",
+        "coupon_rate": "0.07",
+        "coupon_frequency": "ANNUAL",
+        "day_count": "THIRTY_360_BOND_BASIS",
+        "business_day_convention": "UNADJUSTED",
+        "calendar": "WEEKENDS_ONLY"
+      },
+      "pricing": {"curve_id": "INR-DF-SYNTH", "settlement_date": "2024-01-15"},
+      "demand": {
+        "price_basis": "CLEAN_PRICE_PER_100",
+        "quantity_unit": "FACE_AMOUNT",
+        "model": {"type": "CONSTANT_ELASTICITY", "scale": "5000000000", "elasticity_parameter": "-1.2"},
+        "scenarios": {"price_changes": ["-0.05", "-0.01", "0.01", "0.05"]}
+      }
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-FX-2034-SA",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "10000000",
+        "issue_date": "2023-04-24",
+        "maturity_date": "2034-04-24",
+        "coupon_rate": "0.0718",
+        "coupon_frequency": "SEMI_ANNUAL",
+        "day_count": "ACT_ACT_ICMA",
+        "business_day_convention": "FOLLOWING",
+        "calendar": "SYNTH_HOLIDAYS"
+      },
+      "pricing": {"curve_id": "INR-ZERO-SYNTH", "settlement_date": "2024-01-16"},
+      "demand": {
+        "price_basis": "CLEAN_PRICE_PER_100",
+        "quantity_unit": "UNITS",
+        "observations": [
+          {"price": "99.10", "quantity": "1200", "observation_date": "2024-01-11", "source": "SYNTHETIC", "provenance": "ASSUMED"},
+          {"price": "100.40", "quantity": "1050", "observation_date": "2024-01-12", "source": "SYNTHETIC", "provenance": "ASSUMED"}
+        ]
+      }
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-FX-2028-Q-EOM",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "2000000",
+        "issue_date": "2023-11-30",
+        "maturity_date": "2028-11-30",
+        "coupon_rate": "0.065",
+        "coupon_frequency": "QUARTERLY",
+        "day_count": "ACT_365_FIXED",
+        "business_day_convention": "MODIFIED_FOLLOWING",
+        "calendar": "WEEKENDS_ONLY"
+      },
+      "pricing": {"curve_id": "INR-ZERO-SYNTH", "settlement_date": "2024-01-16", "end_of_month": true}
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-FX-2031-STUB",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "1500000",
+        "issue_date": "2024-01-10",
+        "maturity_date": "2031-06-15",
+        "coupon_rate": "0.069",
+        "coupon_frequency": "SEMI_ANNUAL",
+        "day_count": "ACT_360",
+        "business_day_convention": "MODIFIED_FOLLOWING",
+        "calendar": "WEEKENDS_ONLY"
+      },
+      "pricing": {"curve_id": "INR-DF-SYNTH", "settlement_date": "2024-01-16", "stub": "SHORT_INITIAL"}
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-FX-2053-M",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "750000",
+        "issue_date": "2023-06-05",
+        "maturity_date": "2053-06-05",
+        "coupon_rate": "0.073",
+        "coupon_frequency": "MONTHLY",
+        "day_count": "THIRTY_E_360",
+        "business_day_convention": "PRECEDING",
+        "calendar": "WEEKENDS_ONLY"
+      },
+      "pricing": {"curve_id": "INR-ZERO-SYNTH", "settlement_date": "2024-01-16"}
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-ZC-2025-LARGE",
+        "instrument_type": "ZERO_COUPON",
+        "currency": "INR",
+        "principal": "250000000000",
+        "issue_date": "2023-07-14",
+        "maturity_date": "2025-07-15",
+        "day_count": "ACT_365_FIXED",
+        "business_day_convention": "FOLLOWING",
+        "calendar": "WEEKENDS_ONLY"
+      },
+      "pricing": {"curve_id": "INR-ZERO-SYNTH", "settlement_date": "2024-01-16"}
+    },
+    {
+      "term_sheet": {
+        "bond_id": "SYN-FX-2036-LOWCPN",
+        "instrument_type": "FIXED_RATE_BULLET",
+        "currency": "INR",
+        "principal": "1000000",
+        "issue_date": "2023-03-10",
+        "maturity_date": "2036-03-10",
+        "coupon_rate": "0.005",
+        "coupon_frequency": "ANNUAL",
+        "day_count": "ACT_365_FIXED",
+        "business_day_convention": "FOLLOWING",
+        "calendar": "WEEKENDS_ONLY",
+        "redemption_percent": "100"
+      },
+      "pricing": {"curve_id": "INR-DF-SYNTH", "settlement_date": "2024-01-16"}
+    }
+  ]
+}

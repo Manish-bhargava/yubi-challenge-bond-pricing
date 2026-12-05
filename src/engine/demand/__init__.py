@@ -18,6 +18,11 @@ from engine.demand.models import (
     QuantityUnit,
     classify,
 )
+from engine.demand.parsing import (
+    parse_demand_model,
+    parse_demand_observation,
+    parse_price_changes,
+)
 from engine.demand.scenarios import ScenarioAnalysis, ScenarioPoint, price_scenarios
 
 __all__ = [
@@ -38,5 +43,8 @@ __all__ = [
     "classify",
     "demand_price",
     "evaluate",
+    "parse_demand_model",
+    "parse_demand_observation",
+    "parse_price_changes",
     "price_scenarios",
 ]

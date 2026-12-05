@@ -24,7 +24,7 @@ consults the calendar, so it needs no coverage.
 from __future__ import annotations
 
 import calendar as _gregorian
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import IntEnum, unique
@@ -34,9 +34,13 @@ from engine.bonds.conventions import CALENDAR_ID_PATTERN, BusinessDayConvention
 from engine.common.exceptions import CalendarError, ValidationIssue
 from engine.common.validation import (
     IssueCollector,
+    attempt,
     check_identifier,
     check_instance,
+    check_mapping_keys,
     check_plain_date,
+    enum_names,
+    parse_date,
 )
 
 _ONE_DAY = timedelta(days=1)
@@ -243,3 +247,82 @@ class BusinessCalendar:
                 )
             ]
         )
+
+
+# --------------------------------------------------------------------------- parser
+
+_CALENDAR_FIELDS: frozenset[str] = frozenset(
+    {"calendar_id", "weekend_days", "holidays", "valid_from", "valid_until"}
+)
+
+
+def parse_calendar(raw: object) -> BusinessCalendar:
+    """Parse one calendar from untrusted input (for example decoded JSON).
+
+    Every key is required, so nothing about a market is assumed::
+
+        {"calendar_id": "WEEKENDS_ONLY", "weekend_days": ["SATURDAY", "SUNDAY"],
+         "holidays": ["2024-01-26"], "valid_from": "2024-01-01", "valid_until": "2030-12-31"}
+
+    ``weekend_days`` holds :class:`Weekday` names and may be empty; ``holidays``
+    holds ``YYYY-MM-DD`` strings and may be empty. Unknown keys are rejected.
+    Every rule of :class:`BusinessCalendar` applies unchanged.
+    """
+    if not isinstance(raw, Mapping):
+        raise CalendarError(
+            [ValidationIssue("calendar", f"must be a mapping, got {type(raw).__name__}")]
+        )
+    issues = IssueCollector(CalendarError)
+    check_mapping_keys(raw, _CALENDAR_FIELDS, (), issues)
+    weekend = _parse_weekdays(raw.get("weekend_days"), issues) if "weekend_days" in raw else None
+    holidays = _parse_dates(raw.get("holidays"), issues) if "holidays" in raw else None
+    valid_from = parse_date(raw, "valid_from", issues)
+    valid_until = parse_date(raw, "valid_until", issues)
+    calendar = attempt(
+        lambda: BusinessCalendar(
+            calendar_id=raw.get("calendar_id"),  # type: ignore[arg-type]
+            weekend_days=weekend,  # type: ignore[arg-type]
+            holidays=holidays,  # type: ignore[arg-type]
+            valid_from=valid_from,  # type: ignore[arg-type]
+            valid_until=valid_until,  # type: ignore[arg-type]
+        ),
+        issues,
+        # Fields already reported, and collections that were missing or failed to
+        # parse, are not reported again through the model's follow-on complaints.
+        skip=issues.fields
+        | {
+            name
+            for name, parsed in (("weekend_days", weekend), ("holidays", holidays))
+            if parsed is None
+        },
+    )
+    issues.raise_if_any()
+    if calendar is None:  # pragma: no cover - raise_if_any() raises whenever calendar is None
+        raise AssertionError("unreachable")
+    return calendar
+
+
+def _parse_weekdays(value: object, issues: IssueCollector) -> list[Weekday] | None:
+    if not isinstance(value, list):
+        issues.add("weekend_days", "must be a list of weekday names (it may be empty)")
+        return None
+    days: list[Weekday] = []
+    for i, name in enumerate(value):
+        if isinstance(name, str) and name in Weekday.__members__:
+            days.append(Weekday[name])
+        else:
+            issues.add(f"weekend_days[{i}]", f"must be one of {enum_names(Weekday)}, got {name!r}")
+    return days if len(days) == len(value) else None
+
+
+def _parse_dates(value: object, issues: IssueCollector) -> list[date] | None:
+    if not isinstance(value, list):
+        issues.add("holidays", "must be a list of YYYY-MM-DD dates (it may be empty)")
+        return None
+    dates: list[date] = []
+    for i, item in enumerate(value):
+        field = f"holidays[{i}]"
+        parsed = parse_date({field: item}, field, issues)
+        if parsed is not None:
+            dates.append(parsed)
+    return dates if len(dates) == len(value) else None

@@ -42,7 +42,7 @@ xfail_strict = true
 python_version = "3.12"
 strict = true
 mypy_path = "src:tests/performance"
-files = ["src/engine", "src/cli", "tests", "scripts"]
+files = ["src/engine", "src/application", "src/cli", "tests", "scripts"]
 explicit_package_bases = true
 
 [tool.ruff]

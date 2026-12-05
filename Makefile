@@ -3,7 +3,7 @@ IMAGE ?= bondforge:local
 UV    ?= uv
 
 .DEFAULT_GOAL := help
-.PHONY: help install lock-check test lint format-check typecheck check health docker-build docker-run run bench bench-check
+.PHONY: help install lock-check test lint format-check typecheck check health evaluate docker-build docker-run run bench bench-check
 
 help: ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -37,10 +37,13 @@ bench-check: ## Wall-clock performance checks (machine-dependent, so not part of
 health: ## Run the health check locally (no Docker)
 	PYTHONPATH=src $(UV) run --frozen python -m cli.main health
 
+evaluate: ## Evaluate the synthetic sample locally (no Docker); JSON on stdout
+	PYTHONPATH=src $(UV) run --frozen python -m cli.main evaluate data/sample/evaluation.json
+
 docker-build: ## Build the runtime image
 	docker build -t $(IMAGE) .
 
-docker-run: ## Run the health check inside the image
+docker-run: ## Evaluate the bundled synthetic sample inside the image
 	docker run --rm $(IMAGE)
 
-run: docker-build docker-run ## One command: build the image and run it (Phase 1: health check only)
+run: docker-build docker-run ## One command: build the image and evaluate the sample end to end

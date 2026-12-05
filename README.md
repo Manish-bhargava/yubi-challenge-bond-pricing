@@ -2,17 +2,17 @@
 
 Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engine**.
 
-> **Status: Phase 8 implemented (batch pricing and benchmarks), pending review.**
+> **Status: Phase 9 implemented (end-to-end CLI and evaluation pipeline), pending review.**
 > Implemented so far: the pinned environment, the Decimal precision policy, validated immutable
 > bond and term-sheet models, a term-sheet parser, validated market quotes, reference rates and
 > yield curves, immutable fingerprinted market-data snapshots, day-count fractions, explicit
 > business calendars with business-day adjustment, coupon schedule generation, contractual cash
 > flows (coupons and redemption), accrued interest, curve-based dirty and clean prices, price
 > elasticity of demand (arc elasticity, demand models, price scenarios), batch pricing with
-> measured benchmarks, and a containerised health check.
+> measured benchmarks, and an end-to-end CLI (`validate`, `evaluate`, `health`) that runs the
+> whole pipeline on a versioned JSON input and writes a versioned JSON result.
 >
-> **Not implemented yet:** yield-based pricing, the yield solver, the file-based pricing command, the API and the frontend. The end-to-end run on
-> sample evaluation data arrives in a later phase.
+> **Not implemented yet:** yield-based pricing, the yield solver, the API and the frontend.
 
 ## One command
 
@@ -20,14 +20,23 @@ Yubi Engineering Campus Challenge, **Problem 1: High-Precision Bond Pricing Engi
 make run
 ```
 
-This builds the Docker image and runs it. For now the container prints a structured JSON health
-check (Python version, active Decimal policy, self-check results). Later phases will replace it
-with the full pricing run on sample data.
+This builds the Docker image and evaluates the bundled **synthetic** sample
+(`data/sample/evaluation.json`: 8 bonds on two curves and two calendars, 3 with demand inputs)
+end to end: validation, snapshot, schedules, cash flows, batch pricing and demand analysis. The
+JSON result goes to stdout and a one-line summary to stderr.
 
 Without `make`, the equivalent is:
 
 ```bash
 docker build -t bondforge:local . && docker run --rm bondforge:local
+```
+
+Other data, and the other commands, run in the same image:
+
+```bash
+docker run --rm -v "$PWD/my-input.json:/in.json:ro" bondforge:local evaluate /in.json
+docker run --rm -v "$PWD/my-input.json:/in.json:ro" bondforge:local validate /in.json
+docker run --rm bondforge:local health
 ```
 
 ## Requirements
@@ -46,6 +55,7 @@ make install      # uv sync --frozen: exact versions from uv.lock, dev tools inc
 make test         # pytest
 make check        # lock-check + ruff lint + ruff format check + mypy --strict + pytest
 make health       # run the health check locally without Docker
+make evaluate     # evaluate the synthetic sample locally without Docker (JSON on stdout)
 make bench        # benchmark batch pricing, write benchmarks/results.json (several minutes)
 make bench-check  # wall-clock check that batch pricing is at least 2x the reference
 make help         # list every target
@@ -60,10 +70,11 @@ make help         # list every target
 | `typecheck` | mypy in strict mode |
 | `check` | All of the above |
 | `health` | Local health check |
+| `evaluate` | Local `evaluate` of `data/sample/evaluation.json` |
 | `bench` | Batch-pricing benchmark: reference vs optimised, parity, latency, memory |
 | `bench-check` | Timing check (`pytest -m performance`); machine-dependent, so not part of `check` |
-| `docker-build` / `docker-run` | Build the image / run it |
-| `run` | `docker-build` + `docker-run` |
+| `docker-build` / `docker-run` | Build the image / evaluate the sample inside it |
+| `run` | `docker-build` + `docker-run` (the one command) |
 
 ## Reproducibility
 
@@ -73,6 +84,169 @@ make help         # list every target
 - The project runs from `src/` through an explicit import path (no build backend), so every
   installed package is covered by the lockfile.
 - There are **no third-party runtime dependencies** yet. The dev tools are pytest, hypothesis, ruff and mypy.
+
+## Evaluation CLI (`validate`, `evaluate`)
+
+```bash
+PYTHONPATH=src uv run --frozen python -m cli.main evaluate INPUT.json [--output RESULT.json]
+    [--bond ID ...] [--no-cash-flows] [--quiet]
+PYTHONPATH=src uv run --frozen python -m cli.main validate INPUT.json [--output RESULT.json]
+    [--bond ID ...] [--quiet]
+```
+
+- `evaluate` validates the input, builds the snapshot and calendars, prices every valid item with
+  `price_batch` (so each price is exactly what `price_bond` gives), then runs the optional demand
+  analysis. `validate` does everything before pricing and prices nothing.
+- `--bond ID` (repeatable) keeps only those bonds; input order and input indices are kept.
+  `--no-cash-flows` leaves out the valued cash flows of each price. `--output` writes the JSON to
+  a file (written to a temporary file, then renamed) and leaves stdout empty.
+- **stdout carries only the JSON document. stderr carries every message for people**: a one-line
+  summary, then one line per failed item or demand analysis (`--quiet` suppresses both; errors
+  that make the file unusable are always shown).
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | Every item priced (`validate`: every item valid) and every requested demand analysis succeeded |
+| 1 | Completed with item or demand failures; the full JSON result is still written |
+| 2 | Command-line usage error, including `--bond` naming a bond not in the input and an `--output` file that cannot be written |
+| 3 | The input file cannot be used: unreadable, not strict JSON, or invalid as a whole. A JSON document with status `invalid_input` is still written |
+| 4 | Internal error (a bug, not an input problem): traceback on stderr, no JSON |
+
+### Input: `bondforge-evaluation/1`
+
+One UTF-8 JSON object (no byte-order mark). `data/sample/evaluation.json` is a complete example.
+
+```json
+{
+  "schema_version": "bondforge-evaluation/1",
+  "description": "optional free text",
+  "market_data": {"max_observation_age_days": 5, "snapshot": {"...": "a schema v2 snapshot"}},
+  "calendars": [{"calendar_id": "WEEKENDS_ONLY", "weekend_days": ["SATURDAY", "SUNDAY"],
+                 "holidays": [], "valid_from": "2000-01-01", "valid_until": "2100-12-31"}],
+  "items": [{
+    "term_sheet": {"bond_id": "...", "...": "the term-sheet format above"},
+    "pricing": {"curve_id": "INR-DF-SYNTH", "settlement_date": "2024-01-15",
+                "stub": "SHORT_INITIAL", "end_of_month": true},
+    "demand": {"price_basis": "CLEAN_PRICE_PER_100", "quantity_unit": "FACE_AMOUNT",
+               "observations": [{"price": "86.50", "quantity": "26000000",
+                                 "observation_date": "2024-01-10", "source": "SYNTHETIC",
+                                 "provenance": "ASSUMED"}],
+               "model": {"type": "LINEAR", "intercept": "60000000", "slope": "400000"},
+               "scenarios": {"price_changes": ["-0.02", "0.01"]}}
+  }]
+}
+```
+
+- `snapshot` is exactly the schema v2 snapshot that `parse_snapshot` accepts (a supplied
+  fingerprint is checked against the content). `max_observation_age_days` is required: an
+  integer, or `null` to disable the staleness check explicitly.
+- Calendars: every key is required (`weekend_days` and `holidays` may be empty lists). Calendar
+  ids must be unique.
+- `pricing`: `curve_id` and `settlement_date` are required; there is no default settlement date.
+  `stub` (a `StubConvention` name) and `end_of_month` are passed to the schedule generator only
+  when given, so a schedule that needs either decision still fails with a clear message.
+- `demand` is optional. `price_basis` and `quantity_unit` are required and apply to every
+  observation and to the model. At least one of `observations` (2 or more) and `model` is
+  required; `scenarios` needs `model`. The instrument is the item's bond.
+- **Numbers:** decimal values are JSON strings (`"0.075"`). A JSON number with a fraction or an
+  exponent, `NaN` and `Infinity` are rejected, because decoding them would go through binary
+  floating point. Integers may be bare where the engine accepts integers. Duplicate keys and
+  unknown keys are rejected everywhere.
+
+**Whole-document errors** (exit 3, nothing priced): unreadable or non-strict JSON, wrong
+`schema_version`, wrong structure, invalid market data or calendars, no items, or duplicate bond
+ids. **Item errors** fail one item only, labelled with a stage:
+
+| Stage | Cause | Effect |
+|---|---|---|
+| `term_sheet` | the term sheet is invalid or unsupported | item not priced |
+| `pricing_input` | the `pricing` block is invalid | item not priced |
+| `pricing` | the engine rejects the pricing (missing curve, settlement rules, schedule decision, ...) | item not priced |
+| `demand_input` | the `demand` block is invalid | the price is kept; demand `failed` |
+| `demand` | the engine rejects the analysis (e.g. linear demand gives a non-positive quantity) | the price is kept; demand `failed` |
+
+An item reports the first pricing-side stage that failed. Demand inputs are checked whenever the
+term sheet is valid, and analysed only for priced items.
+
+### Output: `bondforge-result/1`
+
+```json
+{
+  "schema_version": "bondforge-result/1", "command": "evaluate",
+  "input_schema_version": "bondforge-evaluation/1", "input_sha256": "<sha256 of the input bytes>",
+  "status": "ok | partial | invalid_input",
+  "options": {"bonds": null, "cash_flows": true},
+  "decimal_policy": {"...": "the active Decimal policy"},
+  "snapshot": {"snapshot_id": "...", "fingerprint": "sha256:...", "valuation_date": "..."},
+  "summary": {"items": 8, "priced": 8, "failed": 0, "demand_requested": 3,
+              "demand_succeeded": 3, "demand_failed": 0, "demand_not_run_pricing_failed": 0},
+  "items": [{"index": 0, "bond_id": "...", "status": "priced | failed",
+             "price": {"currency": "INR", "curve_id": "...", "valuation_date": "...",
+                       "settlement_date": "...", "settlement_discount_factor": "1",
+                       "amounts": {"dirty_price": "...", "accrued_interest": "...", "clean_price": "..."},
+                       "per_100_face": {"dirty_price": "...", "accrued_interest": "...", "clean_price": "..."},
+                       "cash_flows": [{"sequence": 1, "type": "COUPON", "payment_date": "...",
+                                       "amount": "...", "discount_factor": "...", "present_value": "..."}]},
+             "failure": null,
+             "demand": {"status": "ok | failed | not_run", "...": "see below"}}]
+}
+```
+
+- `amounts` are in the bond's currency; `per_100_face` is per 100 of face value. Both satisfy
+  `clean = dirty - accrued` exactly. `status` is `ok` when every item is priced and no requested
+  demand analysis failed, otherwise `partial`; every item is always reported.
+- **Every Decimal is a JSON string** in the project's canonical text (`canonical_decimal`: full
+  precision, unrounded, no trailing zeros, `"0"` for zero). No authoritative value is ever a JSON
+  float. No rounding or currency precision is applied, because the challenge does not define one.
+- **Deterministic:** no timestamps, host names or paths; fixed key order. The same input gives
+  byte-identical output (tested across processes and hash seeds).
+- A failure is `{"stage", "error_type", "message", "issues": [{"field", "message"}]}`.
+- `validate` writes the same header with `"command": "validate"`, status `valid` or
+  `invalid_items`, and per item `status` `valid` / `invalid` with a separate demand status.
+- An unusable file gives `{..., "status": "invalid_input", "errors": [{"field", "message"}]}`.
+
+### Demand results and provenance
+
+Demand is optional and separate from pricing. It never changes or removes a price.
+
+| Demand `status` | When |
+|---|---|
+| `not_run`, reason `not_requested` | the item has no `demand` block (the bond is priced normally) |
+| `not_run`, reason `pricing_failed` | the item could not be priced |
+| `failed` | the demand inputs are invalid or the engine rejected the analysis (the price is kept) |
+| `ok` | `arc_elasticities`, `model` and `scenarios` (each empty or `null` when not requested) |
+
+Every label is the engine's, copied unchanged:
+
+- **Observations** keep their supplied label, `OBSERVED` or `ASSUMED` (nothing else is accepted).
+- **Arc elasticity** for each consecutive pair, in input order, is `OBSERVED` only when both
+  observations are `OBSERVED`, otherwise `ASSUMED`.
+- **Model parameters** are `ASSUMED`. The model is evaluated at the engine's clean price per 100
+  face; that point is `MODEL_ESTIMATED`.
+- **Scenarios** (relative price changes around that price) are `SCENARIO`.
+
+Demand elasticity is not duration or convexity; neither is computed.
+
+### Sample data, generated data and the regression fixture
+
+- `data/sample/evaluation.json` and `data/sample/with_failures.json` are **synthetic**: the
+  curves, calendars (including the `SYNTH_HOLIDAYS` dates), bonds and demand inputs are invented
+  for illustration, and all demand inputs are labelled `ASSUMED`.
+- `scripts/generate_sample_data.py --items N [--invalid-every K] [--demand-every K] -o FILE`
+  writes deterministic synthetic inputs of any size from the Phase 8 workload, for out-of-sample
+  and stress runs.
+- `tests/regression/expected/sample_evaluation.json` is the reviewed output for the sample. It
+  was accepted only after `tests/integration/test_sample_evaluation.py` verified every value
+  against the Phase 2-8 public APIs and hand calculations. To make an intentional change,
+  regenerate it and review the diff line by line before committing:
+
+  ```bash
+  PYTHONPATH=src uv run --frozen python -m cli.main evaluate data/sample/evaluation.json \
+      --quiet --output tests/regression/expected/sample_evaluation.json
+  git diff tests/regression/expected/sample_evaluation.json
+  ```
 
 ## Architecture (current)
 
@@ -94,7 +268,7 @@ src/
       snapshots.py         immutable, fingerprinted MarketDataSnapshot      [implemented]
     schedules/
       day_count.py         year fractions (ACT/365F, ACT/360, 30/360 x2, ACT/ACT ICMA) [implemented]
-      calendars.py         explicit business calendars and adjustment       [implemented]
+      calendars.py         explicit business calendars, adjustment, parse_calendar [implemented]
       generator.py         coupon schedule generation                       [implemented]
     cashflows/
       models.py            immutable cash flows and currency-safe totals    [implemented]
@@ -110,10 +284,21 @@ src/
       demand_curve.py      linear and constant-elasticity demand models     [implemented]
       scenarios.py         price-scenario analysis                          [implemented]
       linking.py           clean price per 100 from a pricing result        [implemented]
+      parsing.py           demand observations / models / scenario changes from input [implemented]
     batch/
       pricing.py           batch pricing against one snapshot               [implemented]
-  cli/main.py              `health` command                                 [implemented]
-  application/ api/ frontend/                                              empty, later phases
+  application/             the evaluation workflow (no financial formulas)  [implemented]
+    evaluation_schema.py   input document: strict JSON, structure, item stages
+    market_data_service.py snapshot (with explicit staleness limit) and calendars
+    demand_service.py      optional demand inputs and analysis (Phase 7 functions only)
+    pricing_service.py     price_batch, then demand; outcomes in input order
+    result_json.py         versioned, deterministic JSON result documents
+    errors.py              whole-document input error
+  cli/main.py              `health`, `validate`, `evaluate`; exit codes      [implemented]
+  api/ frontend/                                                           empty, later phases
+data/sample/
+  evaluation.json          synthetic sample used by `make run`
+  with_failures.json       synthetic sample with one designed failure per stage (tests)
 tests/unit/
   test_precision.py        Decimal policy (unit + property-based)
   test_exceptions.py       error serialisation: copy / deepcopy / pickle
@@ -134,12 +319,25 @@ tests/unit/
   test_demand_curve.py     linear and constant-elasticity models
   test_demand_scenarios.py price scenarios, link to pricing, module independence
   test_batch_pricing.py    batch contract, failures, order, exact parity with price_bond
+  test_parse_calendar.py   calendar input parsing
+  test_demand_parsing.py   demand input parsing
+  test_evaluation_schema.py  strict JSON, whole-document errors, item stages, --bond selection
+  test_result_json.py      Decimal text, provenance, demand independence, determinism
+tests/integration/
+  test_cli.py              exit codes, JSON-only stdout, --output, --bond, hash-seed determinism
+  test_sample_evaluation.py  sample verified against Phase 2-8 APIs and hand calculations
+  test_out_of_sample.py    1,000 generated items equal price_batch; designed failure stages
+tests/adversarial/
+  test_cli_inputs.py       hostile inputs: always JSON and exit 1 or 3, never a crash or float
+tests/regression/
+  test_sample_regression.py  byte-for-byte check against expected/sample_evaluation.json
 tests/performance/
   workloads.py             deterministic synthetic workloads (tests and benchmarks)
   test_batch_guards.py     curve converted once per batch, schedule once per item
   test_batch_timing.py     batch >= 2x reference (marker `performance`, `make bench-check`)
 scripts/
   run_benchmarks.py        the benchmark behind `make bench`
+  generate_sample_data.py  deterministic synthetic evaluation inputs of any size
 benchmarks/
   results.json             the measured results quoted below
 ```
@@ -636,7 +834,10 @@ one machine; other hardware will differ.
   Python file under `src/engine` and `tests/performance/workloads.py` (path and bytes, in path
   order). It does not cover `scripts/run_benchmarks.py` or the tests. The run was made on the
   uncommitted Phase 8 work, so the file's `git_commit` is the parent commit and
-  `git_worktree_clean` is false; the digest is what identifies the code that was measured.
+  `git_worktree_clean` is false; the digest is what identifies the code that was measured. That
+  digest equals the digest of the Phase 8 commit (`e78377c`). Phase 9 added input parsers under
+  `src/engine` (no change to any pricing or demand calculation), so the digest of the current
+  source is different; the figures below are the Phase 8 measurements and were not re-run.
 - **Workload** (`tests/performance/workloads.py`, synthetic and deterministic): fixed-rate and
   zero-coupon bonds of 2 to 30 years mixing all coupon frequencies, day counts and business-day
   conventions; half on a 129-node zero curve, half on a 10-node discount-factor curve; every 50th

@@ -1,8 +1,9 @@
-"""Smoke tests for the Phase 1 CLI health check."""
+"""Smoke tests for the CLI health check (its checks are unchanged since Phase 1)."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 
 import pytest
 
@@ -14,6 +15,13 @@ def test_health_report_passes_all_self_checks() -> None:
     assert report["status"] == "ok"
     assert all(report["self_checks"].values())  # type: ignore[attr-defined]
     assert report["python_version"].startswith("3.12.")  # type: ignore[attr-defined]
+    assert report["phase"] == 9
+    assert report["pricing_pipeline"] == "available: the validate and evaluate commands"
+    assert set(report["self_checks"]) == {  # type: ignore[call-overload]
+        "decimal_sum_exact",
+        "float_input_rejected",
+        "division_by_zero_trapped",
+    }
 
 
 def test_health_command_prints_valid_json_and_exits_zero(
@@ -36,3 +44,29 @@ def test_missing_command_exits_with_usage_error() -> None:
     with pytest.raises(SystemExit) as info:
         main([])
     assert info.value.code == 2
+
+
+def test_a_failing_self_check_makes_health_fail_with_exit_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import contextlib
+    import decimal
+
+    import cli.main as cli
+
+    @contextlib.contextmanager
+    def untrapped() -> Iterator[decimal.Context]:
+        with decimal.localcontext(decimal.Context(traps=[])) as context:
+            yield context
+
+    monkeypatch.setattr(cli, "to_decimal", lambda value: value)  # floats would get through
+    monkeypatch.setattr(cli, "financial_context", untrapped)  # division by zero not trapped
+    report = build_health_report()
+    assert report["status"] == "failed"
+    assert report["self_checks"] == {
+        "decimal_sum_exact": False,
+        "float_input_rejected": False,
+        "division_by_zero_trapped": False,
+    }
+    assert main(["health"]) == 1
+    capsys.readouterr()
