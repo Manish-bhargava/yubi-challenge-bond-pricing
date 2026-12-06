@@ -35,8 +35,7 @@ Modular monolith: `engine` (pure finance, no I/O) → `application` (strict pars
 ## 5. Invariants, Concurrency & Edge Conditions
 
 - **Invariants:**
-  - clean = dirty − accrued, exactly;
-  - Σ PV = dirty;
+  - clean = dirty − accrued and Σ PV = dirty, exact in the 34-digit Decimal context;
   - byte-identical output across processes and hash seeds;
   - batch results equal single-bond results exactly;
   - ordered, unique cash flows ending at maturity;
@@ -69,14 +68,14 @@ Single-bond latency: p50 12.4 ms, p95 19.2 ms, p99 26.1 ms. At 10,000 bonds, pea
 
 ## 8. AI Assistance Audit Log
 
-**Tools:** AI assistants helped with analysis, code, tests and documentation. Model versions were not recorded. I reviewed every phase before committing it.
+**Tools:** Claude Code (Anthropic) for code analysis, implementation, testing, debugging and documentation; ChatGPT (OpenAI) for implementation planning, prompt refinement, technical review and documentation review. Model versions were not recorded. AI output was never accepted blindly: I reviewed every phase's code, diffs and test results before committing.
 
 **Flaw 1:** AI code classified elasticity with built-in `abs()`. That rounds to Python's default 28-digit context, so a valid 34-digit −0.9999…9 became unit-elastic.
 - **Detected by:** failing boundary tests.
 - **Fixed with:** `Decimal.copy_abs()`.
 - **Verified by:** a mutation that restores `abs()`.
 
-**Flaw 2:** an AI test helper imported a script that prepends the repository's `src/` to `sys.path`. Later tests then loaded the repository code instead of the code under test, so every API mutant appeared to survive.
+**Flaw 2:** an AI test helper imported a script that prepends the repository's `src/` to `sys.path`. Later tests then loaded the repository code instead of the mutated code, so every API mutant appeared to survive.
 - **Diagnosed by:** applying one mutant by hand, then bisecting the test files.
 - **Fixed by:** restoring `sys.path`.
 - **Verified by:** rerunning the mutation checks: 31 of 31 caught.

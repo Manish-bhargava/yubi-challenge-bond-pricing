@@ -27,7 +27,8 @@ and optionally as an HTTP API that returns the same bytes.
   stubs, an end-of-month rule.
 - **Cash flows and accrued interest:** coupons, redemption and accrued interest at settlement.
 - **Pricing:** discount factors from zero-rate curves (declared compounding, log-linear
-  interpolation), dirty, accrued and clean prices with exact `clean = dirty - accrued`.
+  interpolation), dirty, accrued and clean prices with `clean = dirty - accrued` exact in the
+  34-digit Decimal context.
 - **Demand:** midpoint arc elasticity, linear and constant-elasticity demand models and price
   scenarios, each value labelled `OBSERVED`, `ASSUMED`, `MODEL_ESTIMATED` or `SCENARIO`.
 - **Batch:** many bonds against one snapshot, each curve converted once, results exactly equal to
@@ -252,8 +253,9 @@ term sheet is valid, and analysed only for priced items.
 ```
 
 - `amounts` are in the bond's currency; `per_100_face` is per 100 of face value. Both satisfy
-  `clean = dirty - accrued` exactly. `status` is `ok` when every item is priced and no requested
-  demand analysis failed, otherwise `partial`; every item is always reported.
+  `clean = dirty - accrued` exactly in the 34-digit Decimal context. `status` is `ok` when every
+  item is priced and no requested demand analysis failed, otherwise `partial`; every item is
+  always reported.
 - **Every Decimal is a JSON string** in the project's canonical text (`canonical_decimal`: full
   precision, unrounded, no trailing zeros, `"0"` for zero). No authoritative value is ever a JSON
   float. No rounding or currency precision is applied, because the challenge does not define one.

@@ -266,10 +266,11 @@ touching the core path that `make run` executes.
 | `tests/regression` | the sample output equals the reviewed golden file byte for byte |
 | `tests/performance` | batch work sharing (default suite) and a wall-clock speed-up check (`make bench-check`) |
 
-Key invariants under test: clean = dirty − accrued exactly; the present values sum to the dirty
-price; batch equals single-bond pricing exactly; cash flows are ordered and unique; the
-redemption is principal × redemption percent / 100; supplied observations cannot claim model or
-scenario provenance; identical input gives identical bytes across processes and hash seeds.
+Key invariants under test, exact in the engine's 34-digit Decimal context: clean = dirty −
+accrued; the present values sum to the dirty price; batch equals single-bond pricing exactly;
+cash flows are ordered and unique; the redemption is principal × redemption percent / 100;
+supplied observations cannot claim model or scenario provenance; identical input gives identical
+bytes across processes and hash seeds.
 Line and branch coverage of `src/` is 100%.
 
 ## 11. Docker and runtime
